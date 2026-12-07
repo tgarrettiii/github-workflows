@@ -1,0 +1,60 @@
+name: Golden CI - Java Build & Security Scans
+
+on:
+  workflow_call:
+    inputs:
+      java_version:
+        description: 'Java JDK Version'
+        type: string
+        default: '21'
+      artifact_name:
+        description: 'Name of uploaded Lambda artifact'
+        type: string
+        default: 'lambda-package'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-scan:
+    name: Java Build, SAST & SCA Scans
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret Scan (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Java ${{ inputs.java_version }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ inputs.java_version }}
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Build Quarkus Lambda Package
+        run: ./mvnw clean package -DskipTests
+
+      - name: Dependency Vulnerability Scan (Trivy SCA)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '1'
+
+      - name: Java Static Code Analysis (Semgrep SAST)
+        uses: semgrep/semgrep-action@v1
+        env:
+          SEMGREP_RULES: p/java
+
+      - name: Upload Lambda Zip Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: target/function.zip
