@@ -1,4 +1,4 @@
-name: Golden CI - Java Build & Security Scans
+name: ci-java-lambda
 
 on:
   workflow_call:
