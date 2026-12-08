@@ -23,6 +23,10 @@ on:
         description: 'Set to true to destroy infrastructure instead of applying'
         type: boolean
         default: false
+      plan_only:
+        description: 'Run terraform plan and post preview to PR without applying'
+        type: boolean
+        default: false
     secrets:
       AWS_ACCESS_KEY_ID:
         required: true
@@ -31,10 +35,11 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
   deploy:
-    name: Terraform ${{ inputs.destroy && 'Destroy' || 'Scan & Apply' }} (${{ inputs.environment }})
+    name: Terraform ${{ inputs.destroy && 'Destroy' || (inputs.plan_only && 'Plan Preview' || 'Scan & Apply') }} (${{ inputs.environment }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.environment }}
@@ -81,12 +86,57 @@ jobs:
       - name: Terraform Init
         run: |
           terraform init \
-            -backend-config="bucket=tfstate-596144666371-596144666371-us-west-2-an" \
+            -backend-config="bucket=tfstate-596144666371-us-west-2-an" \
             -backend-config="key=${{ github.event.repository.name }}/terraform.tfstate" \
             -backend-config="region=${{ inputs.aws_region }}" \
             -backend-config="use_lockfile=true"
 
+      - name: Terraform Plan (PR Preview)
+        if: ${{ inputs.plan_only && !inputs.destroy }}
+        id: plan
+        run: |
+          terraform plan -no-color -out=tfplan > plan.txt 2>&1 || EXIT_CODE=$?
+          EXIT_CODE=${EXIT_CODE:-0}
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          pkill -f terraform-provider || true
+          exit $EXIT_CODE
+
+      - name: Post Terraform Plan to PR
+        if: ${{ always() && inputs.plan_only && !inputs.destroy && github.event_name == 'pull_request' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let plan = fs.existsSync('plan.txt') ? fs.readFileSync('plan.txt', 'utf8') : 'No plan output generated.';
+            if (plan.length > 60000) {
+              plan = plan.slice(0, 60000) + '\n... (truncated)';
+            }
+            const status = '${{ steps.plan.outputs.exit_code }}' === '0' ? '✅ Success' : '❌ Failed';
+            const body = `### Terraform Plan Preview (${status})\n\`\`\`hcl\n${plan}\n\`\`\``;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const botComment = comments.find(c => c.body.startsWith('### Terraform Plan Preview'));
+            if (botComment) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: botComment.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
       - name: Terraform Apply or Destroy
+        if: ${{ !inputs.plan_only || inputs.destroy }}
         run: |
           if [ "${{ inputs.destroy }}" == "true" ]; then
             terraform destroy -auto-approve
