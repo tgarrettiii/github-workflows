@@ -11,6 +11,14 @@ on:
         description: 'Build tool to use (maven or gradle)'
         type: string
         default: 'maven'
+      run_tests:
+        description: 'Run unit tests during CI'
+        type: boolean
+        default: true
+      test_command:
+        description: 'Custom test command (leave empty for default maven/gradle test)'
+        type: string
+        default: ''
       artifact_name:
         description: 'Name of uploaded Lambda artifact'
         type: string
@@ -45,6 +53,17 @@ jobs:
           java-version: ${{ inputs.java_version }}
           distribution: 'temurin'
           cache: ${{ inputs.build_tool }}
+
+      - name: Run App Test Suite
+        if: ${{ inputs.run_tests }}
+        run: |
+          if [ -n "${{ inputs.test_command }}" ]; then
+            ${{ inputs.test_command }}
+          elif [ "${{ inputs.build_tool }}" == "gradle" ]; then
+            ./gradlew test --no-daemon
+          else
+            ./mvnw test -B
+          fi
 
       - name: Build Java Lambda Package (Maven)
         if: ${{ inputs.build_tool == 'maven' }}
