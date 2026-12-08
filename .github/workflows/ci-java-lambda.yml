@@ -23,6 +23,7 @@ jobs:
   build-and-scan:
     name: Java Build, SAST & SCA Scans
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -42,7 +43,7 @@ jobs:
           cache: 'maven'
 
       - name: Build Java Lambda Package
-        run: ./mvnw clean package -DskipTests
+        run: ./mvnw clean package -DskipTests -B
 
       - name: Dependency Vulnerability Scan (Trivy SCA)
         uses: aquasecurity/trivy-action@master
