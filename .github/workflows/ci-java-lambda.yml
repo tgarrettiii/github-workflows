@@ -7,6 +7,10 @@ on:
         description: 'Java JDK Version'
         type: string
         default: '21'
+      build_tool:
+        description: 'Build tool to use (maven or gradle)'
+        type: string
+        default: 'maven'
       artifact_name:
         description: 'Name of uploaded Lambda artifact'
         type: string
@@ -40,10 +44,15 @@ jobs:
         with:
           java-version: ${{ inputs.java_version }}
           distribution: 'temurin'
-          cache: 'maven'
+          cache: ${{ inputs.build_tool }}
 
-      - name: Build Java Lambda Package
+      - name: Build Java Lambda Package (Maven)
+        if: ${{ inputs.build_tool == 'maven' }}
         run: ./mvnw clean package -DskipTests -B
+
+      - name: Build Java Lambda Package (Gradle)
+        if: ${{ inputs.build_tool == 'gradle' }}
+        run: ./gradlew clean build -x test --no-daemon
 
       - name: Dependency Vulnerability Scan (Trivy SCA)
         uses: aquasecurity/trivy-action@master
