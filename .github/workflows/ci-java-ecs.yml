@@ -1,62 +1,93 @@
-name: Application CI/CD
+name: CI/CD Java ECS Fargate
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      destroy:
-        description: 'Destroy AWS infrastructure? (Lambda only)'
+      java_version:
+        type: string
+        default: '21'
+      aws_region:
+        type: string
+        required: true
+      ecr_repository:
+        type: string
+        required: true
+      ecs_cluster:
+        type: string
+        required: true
+      ecs_service:
+        type: string
+        required: true
+      dockerfile_path:
+        type: string
+        default: 'src/main/docker/Dockerfile.jvm'
+      run_tests:
+        type: boolean
+        default: true
+      deploy:
         type: boolean
         default: false
-  pull_request:
-    branches: [ main ]
-  push:
-    branches: [ main ]
-
-permissions:
-  contents: read
-  pull-requests: write
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
 
 jobs:
-  # --- ACTIVE: ECS Fargate Container Build & Deploy ---
-  ecs-ci-cd:
-    if: ${{ github.event.inputs.destroy != 'true' }}
-    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
-    with:
-      java_version: '21'
-      aws_region: 'us-west-2'
-      ecr_repository: 'dev_repository' # Update if your ECR repo in ecr-dev.tf has a different name
-      ecs_cluster: 'dev-cluster'
-      ecs_service: 'dev-service'
-      dockerfile_path: 'src/main/docker/Dockerfile.jvm'
-      run_tests: true
-      deploy: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-    secrets:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-  # --- DISABLED: Lambda Build & Deploy (Change 'if: false' when ready) ---
-  lambda-ci:
-    if: false
-    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-lambda.yml@main
-    with:
-      java_version: '21'
-      build_tool: 'maven'
-      run_tests: true
-      test_command: './mvnw test -B'
-      artifact_name: 'lambda-package'
-      package_path: 'target/function.zip'
+      - name: Set up JDK ${{ inputs.java_version }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ inputs.java_version }}
+          distribution: 'temurin'
+          cache: 'maven'
 
-  lambda-cd:
-    needs: lambda-ci
-    if: false
-    uses: tgarrettiii/github-workflows/.github/workflows/cd-terraform.yml@main
-    with:
-      aws_region: 'us-west-2'
-      artifact_name: 'lambda-package'
-      package_path: 'target/function.zip'
-      environment: 'dev'
-      destroy: ${{ github.event.inputs.destroy == 'true' }}
-      plan_only: ${{ github.event_name == 'pull_request' }}
-    secrets:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      - name: Run unit tests
+        if: ${{ inputs.run_tests }}
+        run: ./mvnw test -B
+
+      - name: Package Quarkus application (Container Profile)
+        run: ./mvnw package -DskipTests -B
+
+      - name: Build Docker image (PR verification)
+        if: ${{ !inputs.deploy }}
+        run: docker build -f ${{ inputs.dockerfile_path }} -t ${{ inputs.ecr_repository }}:pr-test .
+
+      - name: Configure AWS credentials
+        if: ${{ inputs.deploy }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        if: ${{ inputs.deploy }}
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push image to Amazon ECR
+        if: ${{ inputs.deploy }}
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -f ${{ inputs.dockerfile_path }} \
+            -t $ECR_REGISTRY/${{ inputs.ecr_repository }}:latest \
+            -t $ECR_REGISTRY/${{ inputs.ecr_repository }}:$IMAGE_TAG .
+          docker push $ECR_REGISTRY/${{ inputs.ecr_repository }}:latest
+          docker push $ECR_REGISTRY/${{ inputs.ecr_repository }}:$IMAGE_TAG
+
+      - name: Deploy to Amazon ECS Fargate
+        if: ${{ inputs.deploy }}
+        run: |
+          aws ecs update-service \
+            --cluster ${{ inputs.ecs_cluster }} \
+            --service ${{ inputs.ecs_service }} \
+            --desired-count 1 \
+            --force-new-deployment
