@@ -1,0 +1,93 @@
+name: CI/CD Java ECS Fargate
+
+on:
+  workflow_call:
+    inputs:
+      java_version:
+        type: string
+        default: '21'
+      aws_region:
+        type: string
+        required: true
+      ecr_repository:
+        type: string
+        required: true
+      ecs_cluster:
+        type: string
+        required: true
+      ecs_service:
+        type: string
+        required: true
+      dockerfile_path:
+        type: string
+        default: 'src/main/docker/Dockerfile.jvm'
+      run_tests:
+        type: boolean
+        default: true
+      deploy:
+        type: boolean
+        default: false
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ inputs.java_version }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ inputs.java_version }}
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Run unit tests
+        if: ${{ inputs.run_tests }}
+        run: ./mvnw test -B
+
+      - name: Package Quarkus application (Container Profile)
+        run: ./mvnw package -DskipTests -B
+
+      - name: Build Docker image (PR verification)
+        if: ${{ !inputs.deploy }}
+        run: docker build -f ${{ inputs.dockerfile_path }} -t ${{ inputs.ecr_repository }}:pr-test .
+
+      - name: Configure AWS credentials
+        if: ${{ inputs.deploy }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        if: ${{ inputs.deploy }}
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, and push image to Amazon ECR
+        if: ${{ inputs.deploy }}
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -f ${{ inputs.dockerfile_path }} \
+            -t $ECR_REGISTRY/${{ inputs.ecr_repository }}:latest \
+            -t $ECR_REGISTRY/${{ inputs.ecr_repository }}:$IMAGE_TAG .
+          docker push $ECR_REGISTRY/${{ inputs.ecr_repository }}:latest
+          docker push $ECR_REGISTRY/${{ inputs.ecr_repository }}:$IMAGE_TAG
+
+      - name: Deploy to Amazon ECS Fargate
+        if: ${{ inputs.deploy }}
+        run: |
+          aws ecs update-service \
+            --cluster ${{ inputs.ecs_cluster }} \
+            --service ${{ inputs.ecs_service }} \
+            --desired-count 1 \
+            --force-new-deployment
