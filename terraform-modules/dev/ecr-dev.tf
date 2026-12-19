@@ -1,6 +1,6 @@
 # 1. ECR Repository
 resource "aws_ecr_repository" "dev_repository" {
-  name                 = "dev-repository"
+  name                 = "dev_repository"
   image_tag_mutability = "MUTABLE"
   force_delete         = true
 
@@ -13,7 +13,7 @@ resource "aws_ecr_repository" "dev_repository" {
   }
 
   tags = merge(local.common_tags, {
-    Name = "dev-repository"
+    Name = "dev_repository"
   })
 }
 
