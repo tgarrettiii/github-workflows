@@ -59,44 +59,24 @@ resource "aws_lb" "dev" {
   })
 }
 
-# 4. Target Group (target_type = "ip" is required for Fargate awsvpc)
-resource "aws_lb_target_group" "dev_web" {
-  name        = "dev-web-tg"
-  port        = 80
-  protocol    = "HTTP"
-  vpc_id      = aws_vpc.dev.id
-  target_type = "ip"
-
-  health_check {
-    enabled             = true
-    path                = "/"
-    port                = "traffic-port"
-    protocol            = "HTTP"
-    healthy_threshold   = 2
-    unhealthy_threshold = 3
-    timeout             = 5
-    interval            = 30
-    matcher             = "200-399"
-  }
-
-  tags = merge(local.common_tags, {
-    Name = "dev-web-tg"
-  })
-}
-
-# 5. HTTP Listener (Port 80 -> Forwards to Fargate Target Group)
+# 4. HTTP Listener (Port 80 -> Default 404 until microservice listener rules match)
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.dev.arn
   port              = 80
   protocol          = "HTTP"
 
   default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.dev_web.arn
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "404: No matching service route"
+      status_code  = "404"
+    }
   }
 }
 
-# 6. Route 53 Alias Record pointing app.dev.internal to the ALB
+# 5. Route 53 Alias Record pointing app.dev.internal to the ALB
 resource "aws_route53_record" "dev_alb" {
   zone_id = aws_route53_zone.main.zone_id
   name    = local.app_hostname
@@ -109,7 +89,7 @@ resource "aws_route53_record" "dev_alb" {
   }
 }
 
-# 7. Outputs
+# 6. Outputs for Testing & Developer Project Repo
 output "private_app_hostname" {
   description = "Internal Route 53 DNS name (resolves inside VPC)"
   value       = local.app_hostname
@@ -126,8 +106,4 @@ output "alb_security_group_id" {
 
 output "alb_http_listener_arn" {
   value = aws_lb_listener.http.arn
-}
-
-output "dev_web_target_group_arn" {
-  value = aws_lb_target_group.dev_web.arn
 }
