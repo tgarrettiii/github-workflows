@@ -1,41 +1,11 @@
-# Look up your existing Default VPC and Subnets
-data "aws_vpc" "default" {
-  default = true
-}
+# CloudWatch Log Group for container stdout/stderr
+resource "aws_cloudwatch_log_group" "dev_ecs" {
+  name              = "/ecs/dev-task"
+  retention_in_days = 7
 
-data "aws_subnets" "default" {
-  filter {
-    name   = "vpc-id"
-    values = [data.aws_vpc.default.id]
-  }
-}
-
-# Security Group allowing HTTP (Port 80) inbound
-resource "aws_security_group" "allow_http" {
-  name        = "dev-ecs-allow-http"
-  description = "Allow HTTP inbound traffic to ECS task"
-  vpc_id      = data.aws_vpc.default.id
-
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  ingress {
-    from_port   = 8080
-    to_port     = 8080
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+  tags = merge(local.common_tags, {
+    Name = "dev-ecs-logs"
+  })
 }
 
 # ECS Cluster
@@ -46,9 +16,11 @@ resource "aws_ecs_cluster" "dev_cluster" {
     name  = "containerInsights"
     value = "disabled"
   }
+
+  tags = local.common_tags
 }
 
-# IAM Execution Role (lets Fargate pull from ECR)
+# IAM Execution Role (lets Fargate pull from ECR & write logs)
 resource "aws_iam_role" "ecs_task_execution_role" {
   name = "dev-ecs-task-execution-role"
 
@@ -59,11 +31,13 @@ resource "aws_iam_role" "ecs_task_execution_role" {
         Action = "sts:AssumeRole"
         Effect = "Allow"
         Principal = {
-          Service = "ecs-tasks.amazonaws.com"
+          Service = format("%s.%s", "ecs-tasks", "amazonaws.com")
         }
       }
     ]
   })
+
+  tags = local.common_tags
 }
 
 resource "aws_iam_role_policy_attachment" "ecs_task_execution_role_policy" {
@@ -71,47 +45,14 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution_role_policy" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
-# Fargate Task Definition
-resource "aws_ecs_task_definition" "dev_task" {
-  family                   = "dev-task"
-  network_mode             = "awsvpc"
-  requires_compatibilities = ["FARGATE"]
-  cpu                      = "256"
-  memory                   = "512"
-  execution_role_arn       = aws_iam_role.ecs_task_execution_role.arn
-
-  container_definitions = jsonencode([
-    {
-      name      = "web"
-      image     = "${aws_ecr_repository.dev_repository.repository_url}:latest"
-      essential = true
-      portMappings = [
-        {
-          containerPort = 80
-          hostPort      = 80
-          protocol      = "tcp"
-        },
-        {
-          containerPort = 8080
-          hostPort      = 8080
-          protocol      = "tcp"
-        }
-      ]
-    }
-  ])
+output "ecs_cluster_id" {
+  value = aws_ecs_cluster.dev_cluster.id
 }
 
-# ECS Service (Launches and maintains the running container)
-resource "aws_ecs_service" "dev_service" {
-  name            = "dev-service"
-  cluster         = aws_ecs_cluster.dev_cluster.id
-  task_definition = aws_ecs_task_definition.dev_task.arn
-  desired_count   = 1
-  launch_type     = "FARGATE"
+output "ecs_execution_role_arn" {
+  value = aws_iam_role.ecs_task_execution_role.arn
+}
 
-  network_configuration {
-    subnets          = data.aws_subnets.default.ids
-    security_groups  = [aws_security_group.allow_http.id]
-    assign_public_ip = true
-  }
+output "ecs_log_group_name" {
+  value = aws_cloudwatch_log_group.dev_ecs.name
 }

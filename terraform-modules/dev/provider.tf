@@ -14,6 +14,12 @@ terraform {
   }
 }
 
+variable "aws_region" {
+  description = "AWS region for the dev environment"
+  type        = string
+  default     = "us-west-2"
+}
+
 provider "aws" {
-  region = "us-west-2" # Match your preferred deployment region
+  region = var.aws_region # Match your preferred deployment region
 }
