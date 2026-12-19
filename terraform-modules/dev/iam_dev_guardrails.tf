@@ -3,7 +3,7 @@ data "aws_caller_identity" "current" {}
 variable "dev_trusted_principal_arns" {
   description = "List of IAM User/Role ARNs (or GitHub OIDC role) allowed to assume this dev deployer role"
   type        = list(string)
-  default     = [] # Populate with your developer IAM role/user ARNs or account root
+  default     = []
 }
 
 # 1. IAM Role that Developers / Dev CI/CD assume to run Terraform in the App Repo
@@ -28,7 +28,7 @@ resource "aws_iam_role" "dev_app_deployer" {
   })
 }
 
-# 2. Permissions Policy (Allows App & RDS Terraform; Denies Core Network/Platform Changes)
+# 2. Permissions Policy (Zero Network/Security Group Write Access)
 resource "aws_iam_policy" "dev_app_deployer_policy" {
   name        = "dev-app-terraform-deployer-policy"
   description = "Least-privilege guardrails for developers managing RDS and ECS services in dev"
@@ -97,13 +97,12 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
           "ecs:Describe*",
           "ecs:List*",
           "ecs:TagResource",
-          "ecs:UntagResource",
-          "ecs:ExecuteCommand"
+          "ecs:UntagResource"
         ]
         Resource = "*"
       },
 
-      # D. Manage ALB Target Groups & Listener Rules (not the ALB itself)
+      # D. Manage ALB Target Groups & Listener Rules (optional if devs add path rules)
       {
         Sid    = "ManageTargetGroupsAndRules"
         Effect = "Allow"
@@ -122,7 +121,7 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         Resource = "*"
       },
 
-      # E. Read VPC/Subnets & Manage Security Groups strictly inside Dev VPC
+      # E. Read-Only Network Metadata (allows attaching pre-created Subnets & Security Groups)
       {
         Sid    = "ReadNetworkMetadata"
         Effect = "Allow"
@@ -135,25 +134,6 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
           "ec2:DescribeNetworkInterfaces"
         ]
         Resource = "*"
-      },
-      {
-        Sid    = "ManageSecurityGroupsInDevVPC"
-        Effect = "Allow"
-        Action = [
-          "ec2:CreateSecurityGroup",
-          "ec2:DeleteSecurityGroup",
-          "ec2:AuthorizeSecurityGroupIngress",
-          "ec2:AuthorizeSecurityGroupEgress",
-          "ec2:RevokeSecurityGroupIngress",
-          "ec2:RevokeSecurityGroupEgress",
-          "ec2:CreateTags"
-        ]
-        Resource = "*"
-        Condition = {
-          StringEquals = {
-            "ec2:Vpc" = aws_vpc.dev.arn
-          }
-        }
       },
 
       # F. Secrets Manager (for RDS auto-managed password) & CloudWatch Logs
@@ -196,18 +176,28 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         Condition = {
           StringEquals = {
             "iam:AWSServiceName" = [
-              "https://amazonaws.com",
-              "https://amazonaws.com"
+              format("%s.%s", "rds", "amazonaws.com"),
+              format("%s.%s", "ecs", "amazonaws.com")
             ]
           }
         }
       },
 
-      # H. Explicit Guardrail: Never allow modifying/deleting core VPC, ALB, Route 53, or Platform State
+      # H. Explicit Guardrail: Never allow modifying/deleting VPC, Security Groups, ALB, Route 53, or Platform State
       {
-        Sid    = "DenyCorePlatformModifications"
+        Sid    = "DenyCorePlatformAndFirewallModifications"
         Effect = "Deny"
         Action = [
+          "ec2:CreateSecurityGroup",
+          "ec2:DeleteSecurityGroup",
+          "ec2:AuthorizeSecurityGroupIngress",
+          "ec2:AuthorizeSecurityGroupEgress",
+          "ec2:RevokeSecurityGroupIngress",
+          "ec2:RevokeSecurityGroupEgress",
+          "ec2:UpdateSecurityGroupRuleDescriptionsIngress",
+          "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+          "ec2:ModifySecurityGroupRules",
+          "ec2:*NetworkAcl*",
           "ec2:DeleteVpc",
           "ec2:ModifyVpcAttribute",
           "ec2:DeleteSubnet",

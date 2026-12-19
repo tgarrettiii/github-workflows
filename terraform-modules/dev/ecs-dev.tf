@@ -45,6 +45,23 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution_role_policy" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+# Allow ECS Task Execution Role to read RDS-managed Secrets Manager credentials
+resource "aws_iam_role_policy" "ecs_secrets_access" {
+  name = "dev-ecs-secrets-access"
+  role = aws_iam_role.ecs_task_execution_role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:rds!*"
+      }
+    ]
+  })
+}
+
 output "ecs_cluster_id" {
   value = aws_ecs_cluster.dev_cluster.id
 }
