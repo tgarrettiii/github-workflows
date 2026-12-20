@@ -84,7 +84,7 @@ resource "aws_iam_policy" "app_deployer_policy" {
         Resource = "*"
       },
 
-      # C. Manage ECS Services & Task Definitions
+      # C. Manage ECS Services, Task Definitions, Auto Scaling & Alarms
       {
         Sid    = "ManageECS"
         Effect = "Allow"
@@ -97,7 +97,15 @@ resource "aws_iam_policy" "app_deployer_policy" {
           "ecs:Describe*",
           "ecs:List*",
           "ecs:TagResource",
-          "ecs:UntagResource"
+          "ecs:UntagResource",
+          "application-autoscaling:RegisterScalableTarget",
+          "application-autoscaling:DeregisterScalableTarget",
+          "application-autoscaling:PutScalingPolicy",
+          "application-autoscaling:DeleteScalingPolicy",
+          "application-autoscaling:Describe*",
+          "cloudwatch:PutMetricAlarm",
+          "cloudwatch:DeleteAlarms",
+          "cloudwatch:DescribeAlarms"
         ]
         Resource = "*"
       },
@@ -215,7 +223,8 @@ resource "aws_iam_policy" "app_deployer_policy" {
           StringEquals = {
             "iam:AWSServiceName" = [
               format("%s.%s", "rds", "amazonaws.com"),
-              format("%s.%s", "ecs", "amazonaws.com")
+              format("%s.%s", "ecs", "amazonaws.com"),
+              format("%s.%s", "application-autoscaling", "amazonaws.com")
             ]
           }
         }

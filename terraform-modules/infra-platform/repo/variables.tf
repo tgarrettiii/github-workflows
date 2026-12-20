@@ -56,6 +56,12 @@ variable "db_name" {
   default     = "appdb"
 }
 
+variable "alert_email" {
+  description = "Email address for CloudWatch infrastructure and service alerts"
+  type        = string
+  default     = "" # Leave blank to skip email subscription until ready
+}
+
 locals {
   name_prefix = "${var.environment}-${var.service_name}"
 
