@@ -27,6 +27,12 @@ variable "domain_name" {
   default     = "internal"
 }
 
+variable "alert_email" {
+  description = "Email address for CloudWatch infrastructure and service alerts"
+  type        = string
+  default     = "" # Leave blank to skip email subscription until ready
+}
+
 locals {
   name_prefix  = var.environment
   app_hostname = format("app.%s.%s", var.environment, var.domain_name)
