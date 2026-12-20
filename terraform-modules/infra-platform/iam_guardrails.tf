@@ -1,14 +1,14 @@
 data "aws_caller_identity" "current" {}
 
-variable "dev_trusted_principal_arns" {
-  description = "List of IAM User/Role ARNs (or GitHub OIDC role) allowed to assume this dev deployer role"
+variable "trusted_principal_arns" {
+  description = "List of IAM User/Role ARNs (or GitHub OIDC role) allowed to assume this deployer role"
   type        = list(string)
   default     = []
 }
 
-# 1. IAM Role that Developers / Dev CI/CD assume to run Terraform in the App Repo
-resource "aws_iam_role" "dev_app_deployer" {
-  name = "dev-app-terraform-deployer"
+# 1. IAM Role that Developers / App CI/CD assume to run Terraform in the App Repo
+resource "aws_iam_role" "app_deployer" {
+  name = "${var.environment}-app-terraform-deployer"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -16,7 +16,7 @@ resource "aws_iam_role" "dev_app_deployer" {
       {
         Effect = "Allow"
         Principal = {
-          AWS = length(var.dev_trusted_principal_arns) > 0 ? var.dev_trusted_principal_arns : ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"]
+          AWS = length(var.trusted_principal_arns) > 0 ? var.trusted_principal_arns : ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"]
         }
         Action = "sts:AssumeRole"
       }
@@ -24,19 +24,19 @@ resource "aws_iam_role" "dev_app_deployer" {
   })
 
   tags = merge(local.common_tags, {
-    Name = "dev-app-terraform-deployer"
+    Name = "${var.environment}-app-terraform-deployer"
   })
 }
 
 # 2. Permissions Policy (Zero Network/Security Group Write Access)
-resource "aws_iam_policy" "dev_app_deployer_policy" {
-  name        = "dev-app-terraform-deployer-policy"
-  description = "Least-privilege guardrails for developers managing RDS and ECS services in dev"
+resource "aws_iam_policy" "app_deployer_policy" {
+  name        = "${var.environment}-app-terraform-deployer-policy"
+  description = "Least-privilege guardrails for managing RDS, ECR, and ECS services in ${var.environment}"
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
-      # A. Read-only access to Platform Remote State + Full access to App Remote State in S3
+      # A. Read-only access to this environment's Platform State + Full access to its App State
       {
         Sid    = "ReadPlatformState"
         Effect = "Allow"
@@ -46,23 +46,23 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         ]
         Resource = [
           "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an",
-          "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an/ecs-dev/*"
+          "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an/platform/${var.environment}.tfstate"
         ]
       },
       {
-        Sid    = "ManageDevAppState"
+        Sid    = "ManageAppState"
         Effect = "Allow"
         Action = [
           "s3:GetObject",
           "s3:PutObject",
           "s3:DeleteObject"
         ]
-        Resource = "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an/dev-app/*"
+        Resource = "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an/${var.environment}-app/*"
       },
 
       # B. Manage RDS Databases & Snapshots
       {
-        Sid    = "ManageDevRDS"
+        Sid    = "ManageRDS"
         Effect = "Allow"
         Action = [
           "rds:CreateDBInstance",
@@ -86,7 +86,7 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
 
       # C. Manage ECS Services & Task Definitions
       {
-        Sid    = "ManageDevECS"
+        Sid    = "ManageECS"
         Effect = "Allow"
         Action = [
           "ecs:CreateService",
@@ -102,7 +102,7 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         Resource = "*"
       },
 
-      # D. Manage ALB Target Groups & Listener Rules (optional if devs add path rules)
+      # D. Manage ALB Target Groups & Listener Rules
       {
         Sid    = "ManageTargetGroupsAndRules"
         Effect = "Allow"
@@ -121,7 +121,45 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         Resource = "*"
       },
 
-      # E. Read-Only Network Metadata (allows attaching pre-created Subnets & Security Groups)
+      # E. Manage Per-Service ECR Repositories & Image Pushes scoped to this environment
+      {
+        Sid      = "ECRAuthToken"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "ManageServiceECR"
+        Effect = "Allow"
+        Action = [
+          "ecr:CreateRepository",
+          "ecr:DeleteRepository",
+          "ecr:DescribeRepositories",
+          "ecr:DescribeImages",
+          "ecr:ListImages",
+          "ecr:ListTagsForResource",
+          "ecr:TagResource",
+          "ecr:UntagResource",
+          "ecr:PutLifecyclePolicy",
+          "ecr:GetLifecyclePolicy",
+          "ecr:DeleteLifecyclePolicy",
+          "ecr:PutImageScanningConfiguration",
+          "ecr:SetRepositoryPolicy",
+          "ecr:GetRepositoryPolicy",
+          "ecr:DeleteRepositoryPolicy",
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:GetDownloadUrlForLayer",
+          "ecr:BatchGetImage",
+          "ecr:InitiateLayerUpload",
+          "ecr:UploadLayerPart",
+          "ecr:CompleteLayerUpload",
+          "ecr:PutImage",
+          "ecr:BatchDeleteImage"
+        ]
+        Resource = "arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/${var.environment}_*"
+      },
+
+      # F. Read-Only Network Metadata (allows attaching pre-created Subnets & Security Groups)
       {
         Sid    = "ReadNetworkMetadata"
         Effect = "Allow"
@@ -136,9 +174,9 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         Resource = "*"
       },
 
-      # F. Secrets Manager (for RDS auto-managed password) & CloudWatch Logs
+      # G. Secrets Manager & CloudWatch Logs
       {
-        Sid    = "ManageDevSecretsAndLogs"
+        Sid    = "ManageSecretsAndLogs"
         Effect = "Allow"
         Action = [
           "secretsmanager:CreateSecret",
@@ -159,7 +197,7 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         Resource = "*"
       },
 
-      # G. Allow passing the shared ECS Execution Role + AWS Service-Linked Roles
+      # H. Allow passing this environment's shared ECS Execution Role + AWS Service-Linked Roles
       {
         Sid    = "PassECSExecutionRole"
         Effect = "Allow"
@@ -183,7 +221,7 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
         }
       },
 
-      # H. Explicit Guardrail: Never allow modifying/deleting VPC, Security Groups, ALB, Route 53, or Platform State
+      # I. Explicit Guardrail: Never allow modifying/deleting VPC, Security Groups, ALB, Route 53, or Platform State
       {
         Sid    = "DenyCorePlatformAndFirewallModifications"
         Effect = "Deny"
@@ -223,18 +261,18 @@ resource "aws_iam_policy" "dev_app_deployer_policy" {
           "s3:PutObject",
           "s3:DeleteObject"
         ]
-        Resource = "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an/ecs-dev/*"
+        Resource = "arn:aws:s3:::tfstate-596144666371-596144666371-us-west-2-an/platform/*"
       }
     ]
   })
 }
 
-resource "aws_iam_role_policy_attachment" "dev_app_deployer_attach" {
-  role       = aws_iam_role.dev_app_deployer.name
-  policy_arn = aws_iam_policy.dev_app_deployer_policy.arn
+resource "aws_iam_role_policy_attachment" "app_deployer_attach" {
+  role       = aws_iam_role.app_deployer.name
+  policy_arn = aws_iam_policy.app_deployer_policy.arn
 }
 
-output "dev_app_deployer_role_arn" {
+output "app_deployer_role_arn" {
   description = "IAM Role ARN for developers/CI to assume in the App Terraform repo"
-  value       = aws_iam_role.dev_app_deployer.arn
+  value       = aws_iam_role.app_deployer.arn
 }

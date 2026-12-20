@@ -1,36 +1,46 @@
-variable "service_name" {
-  description = "Name of this microservice (used for resource naming & tagging)"
-  type        = string
-  default     = "hello-aws"
+# 1. Per-Service ECR Repository
+resource "aws_ecr_repository" "service" {
+  name                 = "${var.environment}_${var.service_name}"
+  image_tag_mutability = "MUTABLE"
+  force_delete         = var.environment != "prod"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  encryption_configuration {
+    encryption_type = "AES256"
+  }
+
+  tags = merge(local.common_tags, {
+    Name = "${var.environment}_${var.service_name}"
+  })
 }
 
-variable "container_port" {
-  description = "Port the Quarkus application listens on inside the container"
-  type        = number
-  default     = 8080
+resource "aws_ecr_lifecycle_policy" "service" {
+  repository = aws_ecr_repository.service.name
+
+  policy = jsonencode({
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Keep only the last 5 images"
+        selection = {
+          tagStatus   = "any"
+          countType   = "imageCountMoreThan"
+          countNumber = 5
+        }
+        action = {
+          type = "expire"
+        }
+      }
+    ]
+  })
 }
 
-variable "health_check_path" {
-  description = "HTTP endpoint path for ALB target group health checks"
-  type        = string
-  default     = "/hello" # Change to "/q/health" if quarkus-smallrye-health is installed
-}
-
-variable "route_paths" {
-  description = "URL paths routed from the shared ALB to this microservice"
-  type        = list(string)
-  default     = ["/*"] # Change to ["/api/orders/*"] when adding multiple services
-}
-
-variable "listener_priority" {
-  description = "Unique ALB listener rule priority (1-50000; lower numbers evaluate first)"
-  type        = number
-  default     = 100
-}
-
-# 1. Target Group (owned by this microservice on port 8080)
+# 2. Target Group (AWS caps target group names at 32 characters)
 resource "aws_lb_target_group" "service" {
-  name        = "dev-${var.service_name}-tg"
+  name        = substr("${local.name_prefix}-tg", 0, 32)
   port        = var.container_port
   protocol    = "HTTP"
   vpc_id      = data.terraform_remote_state.platform.outputs.vpc_id
@@ -49,11 +59,11 @@ resource "aws_lb_target_group" "service" {
   }
 
   tags = merge(local.common_tags, {
-    Service = var.service_name
+    Name = "${local.name_prefix}-tg"
   })
 }
 
-# 2. ALB Listener Rule (attaches this microservice's route to the shared ALB)
+# 3. ALB Listener Rule
 resource "aws_lb_listener_rule" "service" {
   listener_arn = data.terraform_remote_state.platform.outputs.alb_http_listener_arn
   priority     = var.listener_priority
@@ -68,25 +78,34 @@ resource "aws_lb_listener_rule" "service" {
       values = var.route_paths
     }
   }
-
-  tags = merge(local.common_tags, {
-    Service = var.service_name
-  })
 }
 
-# 3. Fargate Task Definition (Quarkus on Port 8080 + RDS Secrets Manager Injection)
+# 4. Fargate Task Definition
+locals {
+  db_environment = var.create_database ? [
+    { name = "DB_HOST", value = aws_db_instance.main[0].address },
+    { name = "DB_PORT", value = "5432" },
+    { name = "DB_NAME", value = aws_db_instance.main[0].db_name }
+  ] : []
+
+  db_secrets = var.create_database ? [
+    { name = "DB_USER", valueFrom = "${aws_db_instance.main[0].master_user_secret[0].secret_arn}:username::" },
+    { name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main[0].master_user_secret[0].secret_arn}:password::" }
+  ] : []
+}
+
 resource "aws_ecs_task_definition" "service" {
-  family                   = "dev-${var.service_name}"
+  family                   = local.name_prefix
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "512"
-  memory                   = "1024"
+  cpu                      = var.environment == "prod" ? "1024" : "512"
+  memory                   = var.environment == "prod" ? "2048" : "1024"
   execution_role_arn       = data.terraform_remote_state.platform.outputs.ecs_execution_role_arn
 
   container_definitions = jsonencode([
     {
       name      = var.service_name
-      image     = "${data.terraform_remote_state.platform.outputs.ecr_repository_url}:latest"
+      image     = "${aws_ecr_repository.service.repository_url}:latest"
       essential = true
       portMappings = [
         {
@@ -95,30 +114,8 @@ resource "aws_ecs_task_definition" "service" {
           protocol      = "tcp"
         }
       ]
-      environment = [
-        {
-          name  = "DB_HOST"
-          value = aws_db_instance.dev.address
-        },
-        {
-          name  = "DB_PORT"
-          value = "5432"
-        },
-        {
-          name  = "DB_NAME"
-          value = aws_db_instance.dev.db_name
-        }
-      ]
-      secrets = [
-        {
-          name      = "DB_USER"
-          valueFrom = "${aws_db_instance.dev.master_user_secret[0].secret_arn}:username::"
-        },
-        {
-          name      = "DB_PASSWORD"
-          valueFrom = "${aws_db_instance.dev.master_user_secret[0].secret_arn}:password::"
-        }
-      ]
+      environment = local.db_environment
+      secrets     = local.db_secrets
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -130,17 +127,15 @@ resource "aws_ecs_task_definition" "service" {
     }
   ])
 
-  tags = merge(local.common_tags, {
-    Service = var.service_name
-  })
+  tags = local.common_tags
 }
 
-# 4. ECS Service (runs in Private App Subnets with platform-managed SG)
+# 5. ECS Service
 resource "aws_ecs_service" "service" {
-  name            = "dev-service"
+  name            = "${local.name_prefix}-service"
   cluster         = data.terraform_remote_state.platform.outputs.ecs_cluster_id
   task_definition = aws_ecs_task_definition.service.arn
-  desired_count   = 1
+  desired_count   = var.environment == "prod" ? 2 : 1
   launch_type     = "FARGATE"
   propagate_tags  = "SERVICE"
 
@@ -158,7 +153,13 @@ resource "aws_ecs_service" "service" {
 
   depends_on = [aws_lb_listener_rule.service]
 
-  tags = merge(local.common_tags, {
-    Service = var.service_name
-  })
+  tags = local.common_tags
+}
+
+output "ecr_repository_url" {
+  value = aws_ecr_repository.service.repository_url
+}
+
+output "ecs_service_name" {
+  value = aws_ecs_service.service.name
 }

@@ -1,0 +1,131 @@
+name: cd-ecs-terraform
+
+on:
+  workflow_call:
+    inputs:
+      aws_region:
+        description: 'Target AWS Region'
+        type: string
+        default: 'us-west-2'
+      environment:
+        description: 'Target environment (dev, qa, prod)'
+        type: string
+        default: 'dev'
+      working_directory:
+        description: 'Directory containing Terraform files'
+        type: string
+        default: 'terraform'
+      destroy:
+        description: 'Set to true to destroy infrastructure instead of applying'
+        type: boolean
+        default: false
+      plan_only:
+        description: 'Run terraform plan and post preview to PR without applying'
+        type: boolean
+        default: false
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  deploy:
+    name: Terraform ${{ inputs.destroy && 'Destroy' || (inputs.plan_only && 'Plan Preview' || 'Apply') }} (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ inputs.aws_region }}
+      TF_VAR_environment: ${{ inputs.environment }}
+      TF_VAR_service_name: ${{ github.event.repository.name }}
+      TF_VAR_aws_region: ${{ inputs.aws_region }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Terraform Security Scan (Trivy IaC)
+        if: ${{ !inputs.destroy }}
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'config'
+          scan-ref: ${{ inputs.working_directory }}
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0' # Reports findings in logs without blocking dev HTTP/NAT rules
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Terraform Init
+        run: |
+          terraform init \
+            -backend-config="bucket=tfstate-596144666371-596144666371-us-west-2-an" \
+            -backend-config="key=${{ inputs.environment }}-app/${{ github.event.repository.name }}.tfstate" \
+            -backend-config="region=${{ inputs.aws_region }}" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform Plan (PR Preview)
+        if: ${{ inputs.plan_only && !inputs.destroy }}
+        id: plan
+        run: |
+          terraform plan -no-color -out=tfplan > plan.txt 2>&1 || EXIT_CODE=$?
+          EXIT_CODE=${EXIT_CODE:-0}
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          pkill -f terraform-provider || true
+          exit $EXIT_CODE
+
+      - name: Post Terraform Plan to PR
+        if: ${{ always() && inputs.plan_only && !inputs.destroy && github.event_name == 'pull_request' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = '${{ inputs.working_directory }}/plan.txt';
+            let plan = fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : 'No plan output generated.';
+            if (plan.length > 60000) {
+              plan = plan.slice(0, 60000) + '\n... (truncated)';
+            }
+            const status = '${{ steps.plan.outputs.exit_code }}' === '0' ? '✅ Success' : '❌ Failed';
+            const body = `### Terraform Plan Preview (${status})\n\`\`\`hcl\n${plan}\n\`\`\``;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const botComment = comments.find(c => c.body.startsWith('### Terraform Plan Preview'));
+            if (botComment) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: botComment.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Terraform Apply or Destroy
+        if: ${{ !inputs.plan_only || inputs.destroy }}
+        run: |
+          if [ "${{ inputs.destroy }}" == "true" ]; then
+            terraform destroy -auto-approve
+          else
+            terraform apply -auto-approve
+          fi
+          pkill -f terraform-provider || true

@@ -1,31 +1,25 @@
-variable "domain_name" {
-  description = "Internal domain name for the Route 53 Private Hosted Zone"
-  type        = string
-  default     = "dev.internal"
-}
-
 locals {
-  app_hostname = format("app.%s", var.domain_name)
+  zone_name = format("%s.%s", var.environment, var.domain_name)
 }
 
-# 1. Create Route 53 Private Hosted Zone attached to Dev VPC
+# 1. Create Route 53 Private Hosted Zone attached to the VPC
 resource "aws_route53_zone" "main" {
-  name = var.domain_name
+  name = local.zone_name
 
   vpc {
-    vpc_id = aws_vpc.dev.id
+    vpc_id = aws_vpc.main.id
   }
 
   tags = merge(local.common_tags, {
-    Name = "dev-private-zone"
+    Name = "${var.environment}-private-zone"
   })
 }
 
 # 2. Security Group for the ALB
 resource "aws_security_group" "alb_sg" {
-  name        = "dev-alb-sg"
+  name        = "${var.environment}-alb-sg"
   description = "Allow HTTP inbound traffic to ALB"
-  vpc_id      = aws_vpc.dev.id
+  vpc_id      = aws_vpc.main.id
 
   ingress {
     from_port   = 80
@@ -42,26 +36,26 @@ resource "aws_security_group" "alb_sg" {
   }
 
   tags = merge(local.common_tags, {
-    Name = "dev-alb-sg"
+    Name = "${var.environment}-alb-sg"
   })
 }
 
 # 3. Application Load Balancer
-resource "aws_lb" "dev" {
-  name               = "dev-alb"
+resource "aws_lb" "main" {
+  name               = "${var.environment}-alb"
   internal           = false
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb_sg.id]
   subnets            = aws_subnet.public[*].id
 
   tags = merge(local.common_tags, {
-    Name = "dev-alb"
+    Name = "${var.environment}-alb"
   })
 }
 
 # 4. HTTP Listener (Port 80 -> Default 404 until microservice listener rules match)
 resource "aws_lb_listener" "http" {
-  load_balancer_arn = aws_lb.dev.arn
+  load_balancer_arn = aws_lb.main.arn
   port              = 80
   protocol          = "HTTP"
 
@@ -76,15 +70,15 @@ resource "aws_lb_listener" "http" {
   }
 }
 
-# 5. Route 53 Alias Record pointing app.dev.internal to the ALB
-resource "aws_route53_record" "dev_alb" {
+# 5. Route 53 Alias Record pointing app.<env>.internal to the ALB
+resource "aws_route53_record" "alb" {
   zone_id = aws_route53_zone.main.zone_id
   name    = local.app_hostname
   type    = "A"
 
   alias {
-    name                   = aws_lb.dev.dns_name
-    zone_id                = aws_lb.dev.zone_id
+    name                   = aws_lb.main.dns_name
+    zone_id                = aws_lb.main.zone_id
     evaluate_target_health = true
   }
 }
@@ -97,7 +91,7 @@ output "private_app_hostname" {
 
 output "alb_dns_url" {
   description = "Direct HTTP URL for testing from outside the VPC"
-  value       = format("http://%s", aws_lb.dev.dns_name)
+  value       = format("http://%s", aws_lb.main.dns_name)
 }
 
 output "alb_security_group_id" {
