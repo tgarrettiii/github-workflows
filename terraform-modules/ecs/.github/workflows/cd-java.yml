@@ -7,11 +7,6 @@ on:
         description: 'Target deployment environment (dev, qa, prod)'
         required: true
         type: string
-      plan_only:
-        description: 'Run terraform plan only without deploying'
-        required: false
-        default: false
-        type: boolean
   workflow_dispatch:
     inputs:
       environment:
@@ -35,12 +30,12 @@ jobs:
       aws_region: 'us-west-2'
       environment: ${{ inputs.environment }}
       working_directory: 'terraform'
-      plan_only: ${{ inputs.plan_only || false }}
+      plan_only: false
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
 
-  ecs-ci-cd:
+  ecs-deploy:
     needs: terraform
     uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
     with:
@@ -50,8 +45,8 @@ jobs:
       ecs_cluster: "${{ inputs.environment }}-cluster"
       ecs_service: "${{ inputs.environment }}-${{ github.event.repository.name }}-service"
       dockerfile_path: 'src/main/docker/Dockerfile.jvm'
-      run_tests: true
-      deploy: ${{ !(inputs.plan_only || false) }}
+      run_tests: false
+      deploy: true
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

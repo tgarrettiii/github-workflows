@@ -84,11 +84,19 @@ jobs:
             exit 1
           fi
 
-          # 3. Move .github/ to root, activate cd-java.yml as cd.yml, and remove cd-dotnet.yml
+          # 3. Move .github/ to root, activate ci-java.yml & cd-java.yml, and remove dotnet workflows
           if [ -d "/tmp/new-service/terraform/.github" ]; then
             mv /tmp/new-service/terraform/.github /tmp/new-service/.github
-            mv /tmp/new-service/.github/workflows/cd-java.yml /tmp/new-service/.github/workflows/cd.yml
-            rm -f /tmp/new-service/.github/workflows/cd-dotnet.yml
+
+            if [ -f "/tmp/new-service/.github/workflows/ci-java.yml" ]; then
+              mv /tmp/new-service/.github/workflows/ci-java.yml /tmp/new-service/.github/workflows/ci.yml
+            fi
+
+            if [ -f "/tmp/new-service/.github/workflows/cd-java.yml" ]; then
+              mv /tmp/new-service/.github/workflows/cd-java.yml /tmp/new-service/.github/workflows/cd.yml
+            fi
+
+            rm -f /tmp/new-service/.github/workflows/ci-dotnet.yml /tmp/new-service/.github/workflows/cd-dotnet.yml
           fi
 
           cd /tmp/new-service
