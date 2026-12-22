@@ -1,7 +1,59 @@
 # AWS Platform Infrastructure (`infra-platform`)
 
 Shared AWS networking, load balancing, container orchestration, security groups, and IAM guardrails managed via Terraform across **`dev`**, **`qa`**, and **`prod`**.
+```text
+================================================================================
+                        AWS ACCOUNT (us-west-2)
+   Platform State: platform/<env>.tfstate  |  App State: <env>-app/<svc>.tfstate
+================================================================================
 
+  [ Public Internet / Users ]
+       │               ▲
+       ▼ (HTTP :80)    │ (Outbound only: ECR / Secrets / Logs)
+┌──────┼───────────────┼───────────────────────────────────────────────────────┐
+│  VPC: <env>-vpc (10.0.0.0/16 dev | 10.1.0.0/16 qa | 10.2.0.0/16 prod)        │
+│      │               │                                                       │
+│  ┌───┼───────────────┼────────────────────────────────────────────────────┐  │
+│  │ TIER 1: PUBLIC SUBNETS (AZ-1 & AZ-2)                 [infra-platform]  │  │
+│  │   ▼               │                                                    │  │
+│  │   [ Internet Gateway (<env>-igw) ]                                     │  │
+│  │          │        ▲                                                    │  │
+│  │          ▼        │ (Outbound NAT translation; blocks inbound)         │  │
+│  │   [ ALB: <env>-alb ]               [ NAT Gateway(s) ]                  │  │
+│  │   SG: <env>-alb-sg (:80)           (1 in dev/qa | 2 Multi-AZ in prod)  │  │
+│  └──────────┼────────────────────────────────▲────────────────────────────┘  │
+│             │ (HTTP :8080 / :80)             │                               │
+│             │                                │ (0.0.0.0/0 -> NAT GW)         │
+│  ┌──────────┼────────────────────────────────┼────────────────────────────┐  │
+│  │ TIER 2: PRIVATE APP SUBNETS (AZ-1 & AZ-2) │          [infra-platform]  │  │
+│  │          ▼                                │                            │  │
+│  │   [ ECS Cluster: <env>-cluster ]          │                            │  │
+│  │    └─ Fargate Service (<service_name>) ───┘           [service repo]   │  │
+│  │       • Target Group + Listener Rule                  [service repo]   │  │
+│  │       • Application Auto Scaling (CPU/Mem)            [service repo]   │  │
+│  │         └─ dev/qa: 1 task | prod: 2 -> 6 tasks                         │  │
+│  └──────────┼─────────────────────────────────────────────────────────────┘  │
+│             │ (PostgreSQL :5432)                                             │
+│             ▼                                                                │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │ TIER 3: ISOLATED PRIVATE DATA SUBNETS (AZ-1 & AZ-2)  [infra-platform]  │  │
+│  │                                                                        │  │
+│  │   [ DB Subnet Group: <env>-db-subnet-group ]                           │  │
+│  │    └─ RDS PostgreSQL (<env>-<service>-db) [Optional]  [service repo]   │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+  SHARED PLATFORM SERVICES                                [infra-platform]
+  ┌──────────────────────────────────┐  ┌─────────────────────────────────────┐
+  │ IAM & Secrets                    │  │ Observability & DNS                 │
+  │ • <env>-ecs-task-execution-role  │  │ • CloudWatch Logs: /ecs/<env>-task  │
+  │ • Secrets Manager read (rds!*)   │  │ • SNS Topic: <env>-platform-alerts  │
+  │ • <env>-app-terraform-deployer   │  │ • ALB 5XX Alarm (Service alarms in  │
+  │   (Allows ECS + AutoScaling IAM) │  │   service repo publish to SNS)      │
+  └──────────────────────────────────┘  │ • Route 53 Private Zone:            │
+                                        │   app.<env>.internal -> <env>-alb   │
+                                        └─────────────────────────────────────┘
+```
 ## Repository Structure
 
 ```text

@@ -1,0 +1,113 @@
+name: Create New Java Microservice Repo
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_name:
+        description: 'New microservice repo name (lowercase, hyphens allowed, e.g. orders-service)'
+        required: true
+        type: string
+      route_paths:
+        description: 'ALB URL path pattern (e.g. /api/orders/*)'
+        required: true
+        default: '/api/orders/*'
+        type: string
+      listener_priority:
+        description: 'Unique ALB listener rule priority (1-50000, e.g. 200)'
+        required: true
+        default: '200'
+        type: string
+      create_database:
+        description: 'Provision a dedicated PostgreSQL RDS database?'
+        required: true
+        default: false
+        type: boolean
+      visibility:
+        description: 'Repository visibility'
+        required: true
+        default: 'private'
+        type: choice
+        options:
+          - private
+          - public
+
+jobs:
+  create-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate Service Name
+        run: |
+          if [[ ! "${{ inputs.service_name }}" =~ ^[a-z][a-z0-9-]{1,28}$ ]]; then
+            echo "Error: service_name must start with a letter, use lowercase letters/numbers/hyphens, and be <= 29 chars."
+            exit 1
+          fi
+
+      - name: Checkout Workflows & Templates Repo
+        uses: actions/checkout@v4
+
+      - name: Prepare New Service Directory from Blueprint
+        run: |
+          SERVICE="${{ inputs.service_name }}"
+          CLEAN_NAME=$(echo "$SERVICE" | tr -cd '[:alnum:]')
+
+          # 1. Copy blueprint into a clean workspace outside this repo
+          cp -r templates/java-ecs /tmp/new-service
+          cd /tmp/new-service
+
+          # 2. Replace placeholder tokens inside all files
+          find . -type f -exec sed -i \
+            -e "s|__SERVICE_NAME__|${SERVICE}|g" \
+            -e "s|__PKG_NAME__|${CLEAN_NAME}|g" \
+            -e "s|__DB_NAME__|${CLEAN_NAME}db|g" \
+            -e "s|__ROUTE_PATHS__|${{ inputs.route_paths }}|g" \
+            -e "s|__PRIORITY__|${{ inputs.listener_priority }}|g" \
+            -e "s|__CREATE_DB__|${{ inputs.create_database }}|g" \
+            {} +
+
+          # 3. Rename any directories or files containing __SERVICE_NAME__ or __PKG_NAME__
+          find . -depth \( -name "*__SERVICE_NAME__*" -o -name "*__PKG_NAME__*" \) | while read -r path; do
+            dir=$(dirname "$path")
+            base=$(basename "$path")
+            new_base=$(echo "$base" | sed -e "s|__SERVICE_NAME__|${SERVICE}|g" -e "s|__PKG_NAME__|${CLEAN_NAME}|g")
+            mv "$path" "$dir/$new_base"
+          done
+
+      - name: Create New GitHub Repository & Push Initial Commit
+        working-directory: /tmp/new-service
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATE_TOKEN }}
+        run: |
+          OWNER="${{ github.repository_owner }}"
+          SERVICE="${{ inputs.service_name }}"
+
+          git init -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add .
+          git commit -m "chore: scaffold ${SERVICE} microservice"
+
+          gh repo create "${OWNER}/${SERVICE}" \
+            --${{ inputs.visibility }} \
+            --description "Quarkus microservice (${SERVICE}) on AWS ECS Fargate" \
+            --source=. \
+            --remote=origin \
+            --push
+
+      - name: Configure Repository Secrets
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATE_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          REPO="${{ github.repository_owner }}/${{ inputs.service_name }}"
+          gh secret set AWS_ACCESS_KEY_ID --body "$AWS_ACCESS_KEY_ID" --repo "$REPO"
+          gh secret set AWS_SECRET_ACCESS_KEY --body "$AWS_SECRET_ACCESS_KEY" --repo "$REPO"
+
+      - name: Print Summary
+        run: |
+          REPO_URL="https://github.com{{ github.repository_owner }}/${{ inputs.service_name }}"
+          echo "### Microservice Created & Deploying!" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Repository:** [${{ inputs.service_name }}](${REPO_URL})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **ALB Route:** \`${{ inputs.route_paths }}\` (Priority \`${{ inputs.listener_priority }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Database Enabled:** \`${{ inputs.create_database }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Status:** Initial push to \`main\` has already triggered \`ci-cd.yml\` to provision AWS infrastructure and deploy to \`dev\`!" >> "$GITHUB_STEP_SUMMARY"
