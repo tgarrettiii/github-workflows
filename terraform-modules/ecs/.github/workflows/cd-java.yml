@@ -30,7 +30,6 @@ jobs:
       aws_region: 'us-west-2'
       environment: ${{ inputs.environment }}
       working_directory: 'terraform'
-      plan_only: false
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
