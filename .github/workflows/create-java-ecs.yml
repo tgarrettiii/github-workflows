@@ -50,7 +50,7 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout Workflows Repo (for terraform-modules/generic-repo)
+      - name: Checkout Workflows Repo (for terraform-modules/ecs)
         uses: actions/checkout@v4
         with:
           path: workflows-repo
@@ -74,23 +74,22 @@ jobs:
           # 1. Copy the Java blueprint into a clean workspace
           cp -r templates/java-ecs /tmp/new-service
 
-          # 2. Copy Terraform & workflow files from workflows-repo/terraform-modules/generic-repo
-          rm -rf /tmp/new-service/terraform
-          if [ -d "workflows-repo/terraform-modules/generic-repo" ]; then
-            cp -r workflows-repo/terraform-modules/generic-repo /tmp/new-service/terraform
+          # 2. Copy shared Terraform & .github files from workflows-repo/terraform-modules/ecs
+          rm -rf /tmp/new-service/terraform /tmp/new-service/.github
+          if [ -d "workflows-repo/terraform-modules/ecs" ]; then
+            cp -r workflows-repo/terraform-modules/ecs /tmp/new-service/terraform
           else
-            echo "Error: Could not find terraform-modules/generic-repo in github-workflows!"
+            echo "Error: Could not find terraform-modules/ecs in github-workflows!"
             ls -la workflows-repo/terraform-modules || true
             exit 1
           fi
 
-          # 3. Move workflow files out of terraform/ into .github/workflows/
-          mkdir -p /tmp/new-service/.github/workflows
-          for wf in ci-cd.yml terraform-destroy.yml; do
-            if [ -f "/tmp/new-service/terraform/${wf}" ]; then
-              mv "/tmp/new-service/terraform/${wf}" "/tmp/new-service/.github/workflows/${wf}"
-            fi
-          done
+          # 3. Move .github/ to root, activate cd-java.yml as cd.yml, and remove cd-dotnet.yml
+          if [ -d "/tmp/new-service/terraform/.github" ]; then
+            mv /tmp/new-service/terraform/.github /tmp/new-service/.github
+            mv /tmp/new-service/.github/workflows/cd-java.yml /tmp/new-service/.github/workflows/cd.yml
+            rm -f /tmp/new-service/.github/workflows/cd-dotnet.yml
+          fi
 
           cd /tmp/new-service
 
@@ -160,4 +159,4 @@ jobs:
           echo "- **Repository:** [${{ inputs.service_name }}](${REPO_URL})" >> "$GITHUB_STEP_SUMMARY"
           echo "- **ALB Route:** \`${ROUTE}\` (Priority \`${{ inputs.listener_priority }}\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Database Enabled:** \`${{ inputs.create_database }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Status:** Initial push to \`main\` has already triggered \`ci-cd.yml\` to provision AWS infrastructure and deploy to \`dev\`!" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Status:** Initial push to \`main\` has already triggered \`ci.yml\` to provision AWS infrastructure and deploy to \`dev\`!" >> "$GITHUB_STEP_SUMMARY"

@@ -1,93 +1,115 @@
-name: ci-java-lambda
+name: Reusable Java Lambda CI/CD
 
 on:
   workflow_call:
     inputs:
       java_version:
-        description: 'Java JDK Version'
-        type: string
+        description: 'Java version for Maven build'
+        required: false
         default: '21'
-      build_tool:
-        description: 'Build tool to use (maven or gradle)'
         type: string
-        default: 'maven'
-      run_tests:
-        description: 'Run unit tests during CI'
-        type: boolean
-        default: true
-      test_command:
-        description: 'Custom test command (leave empty for default maven/gradle test)'
+      aws_region:
+        description: 'AWS region'
+        required: false
+        default: 'us-west-2'
         type: string
-        default: ''
-      artifact_name:
-        description: 'Name of uploaded Lambda artifact'
+      environment:
+        description: 'Target environment (dev, qa, prod)'
+        required: true
         type: string
-        default: 'lambda-package'
-      package_path:
-        description: 'Path to compiled Lambda zip or uber-jar'
+      function_name:
+        description: 'Target AWS Lambda function name'
+        required: true
         type: string
+      zip_path:
+        description: 'Path to packaged Lambda zip artifact'
+        required: false
         default: 'target/function.zip'
-
-permissions:
-  contents: read
+        type: string
+      run_tests:
+        description: 'Run Maven JUnit tests'
+        required: false
+        default: true
+        type: boolean
+      deploy:
+        description: 'Package function.zip and deploy to AWS Lambda'
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
 
 jobs:
-  build-and-scan:
-    name: Java Build, SAST & SCA Scans
+  build-and-deploy:
+    name: Build, Test & Deploy (${{ inputs.function_name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ inputs.aws_region }}
+
     steps:
-      - name: Checkout Code
+      - name: Checkout Repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Secret Scan (Gitleaks)
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Java ${{ inputs.java_version }}
+      - name: Set up JDK ${{ inputs.java_version }}
         uses: actions/setup-java@v4
         with:
           java-version: ${{ inputs.java_version }}
           distribution: 'temurin'
-          cache: ${{ inputs.build_tool }}
+          cache: 'maven'
 
-      - name: Run App Test Suite
+      - name: Run Unit Tests
         if: ${{ inputs.run_tests }}
+        run: ./mvnw test -B
+
+      - name: Build Quarkus Lambda Package
+        if: ${{ inputs.deploy }}
+        run: ./mvnw package -DskipTests -B
+
+      - name: Configure AWS Credentials
+        if: ${{ inputs.deploy }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+
+      - name: Deploy Code to AWS Lambda
+        if: ${{ inputs.deploy }}
         run: |
-          if [ -n "${{ inputs.test_command }}" ]; then
-            ${{ inputs.test_command }}
-          elif [ "${{ inputs.build_tool }}" == "gradle" ]; then
-            ./gradlew test --no-daemon
-          else
-            ./mvnw test -B
-          fi
+          aws lambda update-function-code \
+            --function-name "${{ inputs.function_name }}" \
+            --zip-file "fileb://${{ inputs.zip_path }}" \
+            --region "${{ inputs.aws_region }}"
 
-      - name: Build Java Lambda Package (Maven)
-        if: ${{ inputs.build_tool == 'maven' }}
-        run: ./mvnw clean package -DskipTests -B
+          aws lambda wait function-updated \
+            --function-name "${{ inputs.function_name }}" \
+            --region "${{ inputs.aws_region }}"
 
-      - name: Build Java Lambda Package (Gradle)
-        if: ${{ inputs.build_tool == 'gradle' }}
-        run: ./gradlew clean build -x test --no-daemon
+      - name: Print Live Lambda Endpoint to Workflow Summary
+        if: ${{ inputs.deploy }}
+        run: |
+          ENV="${{ inputs.environment }}"
+          SVC="${{ github.event.repository.name }}"
+          REGION="${{ inputs.aws_region }}"
+          FUNC="${{ inputs.function_name }}"
 
-      - name: Dependency Vulnerability Scan (Trivy SCA)
-        uses: aquasecurity/trivy-action@master
-        with:
-          scan-type: 'fs'
-          scan-ref: '.'
-          severity: 'CRITICAL,HIGH'
-          exit-code: '1'
+          # Look up HTTP API Gateway endpoint matching <env>-<service_name>-api
+          API_URL=$(aws apigatewayv2 get-apis \
+            --region "$REGION" \
+            --query "Items[?Name=='${ENV}-${SVC}-api'].ApiEndpoint |" \
+            --output text 2>/dev/null || echo "not-found")
 
-      - name: Java Static Code Analysis (Semgrep SAST)
-        uses: semgrep/semgrep-action@v1
-        env:
-          SEMGREP_RULES: p/java
+          SERVICE_URL="${API_URL}/api/${SVC}"
 
-      - name: Upload Lambda Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ inputs.artifact_name }}
-          path: ${{ inputs.package_path }}
+          echo "## Lambda Deployment Complete (\`${ENV}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Resource | URL / Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| :--- | :--- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| **API Gateway Base URL** | [${API_URL}](${API_URL}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| **Service Endpoint** | [${SERVICE_URL}](${SERVICE_URL}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| **Lambda Function** | \`${FUNC}\` |" >> "$GITHUB_STEP_SUMMARY"

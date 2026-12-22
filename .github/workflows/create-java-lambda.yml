@@ -1,0 +1,153 @@
+name: Create New Java Lambda Repo
+
+on:
+  workflow_dispatch:
+    inputs:
+      service_name:
+        description: 'New Lambda repo name (lowercase, hyphens allowed, e.g. billing-lambda)'
+        required: true
+        type: string
+      route_prefix:
+        description: 'API Gateway route prefix (leave blank to auto-set /api/<service_name>)'
+        required: false
+        default: ''
+        type: string
+      memory_size:
+        description: 'Lambda memory in MB (128-10240)'
+        required: true
+        default: '512'
+        type: string
+      visibility:
+        description: 'Repository visibility'
+        required: true
+        default: 'private'
+        type: choice
+        options:
+          - private
+          - public
+
+jobs:
+  create-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate Service Name & Required Secrets
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATE_TOKEN }}
+          AWS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ ! "${{ inputs.service_name }}" =~ ^[a-z][a-z0-9-]{1,28}$ ]]; then
+            echo "Error: service_name must start with a letter, use lowercase letters/numbers/hyphens, and be <= 29 chars."
+            exit 1
+          fi
+          if [ -z "$GH_TOKEN" ] || [ -z "$AWS_KEY" ] || [ -z "$AWS_SECRET" ]; then
+            echo "Error: Missing REPO_CREATE_TOKEN, AWS_ACCESS_KEY_ID, or AWS_SECRET_ACCESS_KEY in Repository Secrets!"
+            exit 1
+          fi
+
+      - name: Checkout Workflows Repo (for terraform-modules/java-lambda)
+        uses: actions/checkout@v4
+        with:
+          path: workflows-repo
+
+      - name: Checkout Engineering Templates Repo (for java-lambda)
+        uses: actions/checkout@v4
+        with:
+          repository: tgarrettiii/engineering-templates
+          ref: main
+          path: templates
+
+      - name: Personalize Blueprint Files & Folders
+        run: |
+          SERVICE="${{ inputs.service_name }}"
+          CLEAN_NAME=$(echo "$SERVICE" | tr -cd '[:alnum:]')
+          ROUTE="${{ inputs.route_prefix }}"
+          if [ -z "$ROUTE" ]; then
+            ROUTE="/api/${SERVICE}"
+          fi
+
+          # 1. Copy the Java Lambda blueprint into a clean workspace
+          cp -r templates/java-lambda /tmp/new-service
+
+          # 2. Copy Terraform & .github files from workflows-repo/terraform-modules/java-lambda
+          rm -rf /tmp/new-service/terraform /tmp/new-service/.github
+          if [ -d "workflows-repo/terraform-modules/java-lambda" ]; then
+            cp -r workflows-repo/terraform-modules/java-lambda /tmp/new-service/terraform
+          else
+            echo "Error: Could not find terraform-modules/java-lambda in github-workflows!"
+            ls -la workflows-repo/terraform-modules || true
+            exit 1
+          fi
+
+          # 3. Move .github/ out of terraform/ to the root of the new repo
+          if [ -d "/tmp/new-service/terraform/.github" ]; then
+            mv /tmp/new-service/terraform/.github /tmp/new-service/.github
+          fi
+
+          cd /tmp/new-service
+
+          # 4. Replace placeholder tokens inside all files (both Java and Terraform)
+          find . -type f -exec sed -i \
+            -e "s|__SERVICE_NAME__|${SERVICE}|g" \
+            -e "s|__PKG_NAME__|${CLEAN_NAME}|g" \
+            -e "s|__ROUTE_PREFIX__|${ROUTE}|g" \
+            -e "s|__MEMORY_SIZE__|${{ inputs.memory_size }}|g" \
+            {} +
+
+          # 5. Rename any directories or files containing __SERVICE_NAME__ or __PKG_NAME__
+          find . -depth \( -name "*__SERVICE_NAME__*" -o -name "*__PKG_NAME__*" \) | while read -r path; do
+            dir=$(dirname "$path")
+            base=$(basename "$path")
+            new_base=$(echo "$base" | sed -e "s|__SERVICE_NAME__|${SERVICE}|g" -e "s|__PKG_NAME__|${CLEAN_NAME}|g")
+            mv "$path" "$dir/$new_base"
+          done
+
+          # 6. Ensure Maven Wrapper exists and is executable
+          if [ ! -f "./mvnw" ]; then
+            mvn -N wrapper:wrapper
+          fi
+          chmod +x ./mvnw
+
+      - name: Create New GitHub Repository & Push Initial Commit
+        working-directory: /tmp/new-service
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATE_TOKEN }}
+        run: |
+          OWNER="${{ github.repository_owner }}"
+          SERVICE="${{ inputs.service_name }}"
+
+          git init -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add .
+          git commit -m "chore: scaffold ${SERVICE} Lambda microservice"
+
+          gh repo create "${OWNER}/${SERVICE}" \
+            --${{ inputs.visibility }} \
+            --description "Quarkus serverless microservice (${SERVICE}) on AWS Lambda" \
+            --source=. \
+            --remote=origin \
+            --push
+
+      - name: Configure Repository Secrets
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATE_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          REPO="${{ github.repository_owner }}/${{ inputs.service_name }}"
+          gh secret set AWS_ACCESS_KEY_ID --body "$AWS_ACCESS_KEY_ID" --repo "$REPO"
+          gh secret set AWS_SECRET_ACCESS_KEY --body "$AWS_SECRET_ACCESS_KEY" --repo "$REPO"
+
+      - name: Print Summary
+        run: |
+          REPO_URL="https://github.com{{ github.repository_owner }}/${{ inputs.service_name }}"
+          ROUTE="${{ inputs.route_prefix }}"
+          if [ -z "$ROUTE" ]; then
+            ROUTE="/api/${{ inputs.service_name }}"
+          fi
+          echo "## Lambda Microservice Created & Deploying!" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Repository:** [${{ inputs.service_name }}](${REPO_URL})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **API Gateway Route:** \`${ROUTE}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Memory Size:** \`${{ inputs.memory_size }} MB\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Status:** Initial push to \`main\` has already triggered \`ci.yml\` to provision AWS Lambda & API Gateway and deploy to \`dev\`!" >> "$GITHUB_STEP_SUMMARY"
