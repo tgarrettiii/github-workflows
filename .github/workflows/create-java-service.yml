@@ -47,7 +47,7 @@ jobs:
         with:
           repository: tgarrettiii/engineering-templates
           ref: main
-          path: /tmp/templates
+          path: templates
 
       - name: Personalize Blueprint Files & Folders
         run: |
@@ -55,7 +55,7 @@ jobs:
           CLEAN_NAME=$(echo "$SERVICE" | tr -cd '[:alnum:]')
 
           # 1. Copy the java-ecs subfolder into a clean new-service workspace
-          cp -r /tmp/templates/java-ecs /tmp/new-service
+          cp -r templates/java-ecs /tmp/new-service
           cd /tmp/new-service
 
           # 2. Replace placeholder tokens inside all files
