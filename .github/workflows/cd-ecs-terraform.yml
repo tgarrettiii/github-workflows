@@ -75,19 +75,63 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
         run: terraform validate
 
-      - name: Import Existing ECR Repository if Missing from State
+      - name: Import Existing Service Resources if Missing from State
         if: ${{ !inputs.plan_only && !inputs.destroy }}
         working-directory: ${{ inputs.working_directory }}
         run: |
-          REPO_NAME="${{ inputs.environment }}_${{ github.event.repository.name }}"
-          if aws ecr describe-repositories --repository-names "$REPO_NAME" --region "${{ inputs.aws_region }}" >/dev/null 2>&1; then
-            if ! terraform state show aws_ecr_repository.service >/dev/null 2>&1; then
-              echo "Adopting existing ECR repository ${REPO_NAME} into Terraform state..."
-              terraform import \
-                -var="environment=${{ inputs.environment }}" \
-                -var="service_name=${{ github.event.repository.name }}" \
-                aws_ecr_repository.service "$REPO_NAME"
+          ENV="${{ inputs.environment }}"
+          SVC="${{ github.event.repository.name }}"
+          REGION="${{ inputs.aws_region }}"
+          PREFIX="${ENV}-${SVC}"
+          VARS="-var=environment=${ENV} -var=service_name=${SVC}"
+
+          # 1. ECR Repository
+          ECR_NAME="${ENV}_${SVC}"
+          if aws ecr describe-repositories --repository-names "$ECR_NAME" --region "$REGION" >/dev/null 2>&1; then
+            terraform state show aws_ecr_repository.service >/dev/null 2>&1 || \
+              terraform import $VARS aws_ecr_repository.service "$ECR_NAME"
+          fi
+
+          # 2. ALB Target Group (truncated to 32 chars to match Terraform)
+          TG_NAME=$(echo "${PREFIX}-tg" | cut -c1-32)
+          TG_ARN=$(aws elbv2 describe-target-groups --names "$TG_NAME" --region "$REGION" --query "TargetGroups[0].TargetGroupArn" --output text 2>/dev/null || true)
+          if [ -n "$TG_ARN" ] && [ "$TG_ARN" != "None" ]; then
+            terraform state show aws_lb_target_group.service >/dev/null 2>&1 || \
+              terraform import $VARS aws_lb_target_group.service "$TG_ARN"
+
+            # 2b. ALB Listener Rule pointing to this Target Group
+            ALB_ARN=$(aws elbv2 describe-load-balancers --names "${ENV}-alb" --region "$REGION" --query "LoadBalancers[0].LoadBalancerArn" --output text 2>/dev/null || true)
+            if [ -n "$ALB_ARN" ] && [ "$ALB_ARN" != "None" ]; then
+              for LISTENER_ARN in $(aws elbv2 describe-listeners --load-balancer-arn "$ALB_ARN" --region "$REGION" --query "Listeners[*].ListenerArn" --output text 2>/dev/null); do
+                RULE_ARN=$(aws elbv2 describe-rules --listener-arn "$LISTENER_ARN" --region "$REGION" --query "Rules[?Actions[?TargetGroupArn=='${TG_ARN}'] || Actions[?ForwardConfig.TargetGroups[?TargetGroupArn=='${TG_ARN}']]].RuleArn" --output text 2>/dev/null || true)
+                if [ -n "$RULE_ARN" ] && [ "$RULE_ARN" != "None" ]; then
+                  terraform state show aws_lb_listener_rule.service >/dev/null 2>&1 || \
+                    terraform import $VARS aws_lb_listener_rule.service "$RULE_ARN"
+                fi
+              done
             fi
+          fi
+
+          # 3. ECS Service (import if ACTIVE; wait if DRAINING)
+          ECS_STATUS=$(aws ecs describe-services --cluster "${ENV}-cluster" --services "${PREFIX}-service" --region "$REGION" --query "services[0].status" --output text 2>/dev/null || true)
+          if [ "$ECS_STATUS" = "DRAINING" ]; then
+            echo "Service ${PREFIX}-service is currently DRAINING; waiting for ECS to finish draining..."
+            aws ecs wait services-inactive --cluster "${ENV}-cluster" --services "${PREFIX}-service" --region "$REGION"
+          elif [ "$ECS_STATUS" = "ACTIVE" ]; then
+            terraform state show aws_ecs_service.service >/dev/null 2>&1 || \
+              terraform import $VARS aws_ecs_service.service "${ENV}-cluster/${PREFIX}-service"
+          fi
+
+          # 4. Application Auto Scaling Target
+          if aws application-autoscaling describe-scalable-targets --service-namespace ecs --resource-ids "service/${ENV}-cluster/${PREFIX}-service" --region "$REGION" --query "ScalableTargets[0].ResourceId" --output text 2>/dev/null | grep -q "service/"; then
+            terraform state show aws_appautoscaling_target.ecs_target >/dev/null 2>&1 || \
+              terraform import $VARS aws_appautoscaling_target.ecs_target "ecs/service/${ENV}-cluster/${PREFIX}-service/ecs:service:DesiredCount"
+          fi
+
+          # 5. CloudWatch Unhealthy Targets Alarm
+          if aws cloudwatch describe-alarms --alarm-names "${PREFIX}-no-healthy-targets" --region "$REGION" --query "MetricAlarms[0].AlarmName" --output text 2>/dev/null | grep -q "${PREFIX}"; then
+            terraform state show aws_cloudwatch_metric_alarm.unhealthy_targets >/dev/null 2>&1 || \
+              terraform import $VARS aws_cloudwatch_metric_alarm.unhealthy_targets "${PREFIX}-no-healthy-targets"
           fi
 
       - name: Terraform Plan
@@ -99,6 +143,7 @@ jobs:
             -var="environment=${{ inputs.environment }}" \
             -var="service_name=${{ github.event.repository.name }}" \
             -out=tfplan
+          terraform show -no-color tfplan > tfplan.txt
 
       - name: Comment Plan on Pull Request
         if: ${{ github.event_name == 'pull_request' && inputs.plan_only }}
@@ -106,7 +151,7 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            const planOutput = fs.readFileSync('${{ inputs.working_directory }}/tfplan', 'utf8');
+            const planOutput = fs.readFileSync('${{ inputs.working_directory }}/tfplan.txt', 'utf8');
             const body = `### Terraform Plan (\`${{ inputs.environment }}\`)\n\`\`\`hcl\n${planOutput.slice(0, 60000)}\n\`\`\``;
             github.rest.issues.createComment({
               issue_number: context.issue.number,
