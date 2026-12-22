@@ -8,9 +8,9 @@ on:
         required: true
         type: string
       route_paths:
-        description: 'ALB URL path pattern (e.g. /api/orders/*)'
-        required: true
-        default: '/api/orders/*'
+        description: 'ALB URL path pattern (leave blank to auto-set /api/<service_name>*)'
+        required: false
+        default: ''
         type: string
       listener_priority:
         description: 'Unique ALB listener rule priority (1-50000, e.g. 200)'
@@ -66,11 +66,15 @@ jobs:
         run: |
           SERVICE="${{ inputs.service_name }}"
           CLEAN_NAME=$(echo "$SERVICE" | tr -cd '[:alnum:]')
+          ROUTE="${{ inputs.route_paths }}"
+          if [ -z "$ROUTE" ]; then
+            ROUTE="/api/${SERVICE}*"
+          fi
 
           # 1. Copy the Java blueprint into a clean workspace
           cp -r templates/java-ecs /tmp/new-service
 
-          # 2. Copy Terraform files from workflows-repo/terraform-modules/generic-repo
+          # 2. Copy Terraform & workflow files from workflows-repo/terraform-modules/generic-repo
           rm -rf /tmp/new-service/terraform
           if [ -d "workflows-repo/terraform-modules/generic-repo" ]; then
             cp -r workflows-repo/terraform-modules/generic-repo /tmp/new-service/terraform
@@ -80,7 +84,7 @@ jobs:
             exit 1
           fi
 
-          # 3. Move ci-cd.yml out of terraform/ into .github/workflows/ci-cd.yml
+          # 3. Move workflow files out of terraform/ into .github/workflows/
           mkdir -p /tmp/new-service/.github/workflows
           for wf in ci-cd.yml terraform-destroy.yml; do
             if [ -f "/tmp/new-service/terraform/${wf}" ]; then
@@ -95,7 +99,7 @@ jobs:
             -e "s|__SERVICE_NAME__|${SERVICE}|g" \
             -e "s|__PKG_NAME__|${CLEAN_NAME}|g" \
             -e "s|__DB_NAME__|${CLEAN_NAME}db|g" \
-            -e "s|__ROUTE_PATHS__|${{ inputs.route_paths }}|g" \
+            -e "s|__ROUTE_PATHS__|${ROUTE}|g" \
             -e "s|__PRIORITY__|${{ inputs.listener_priority }}|g" \
             -e "s|__CREATE_DB__|${{ inputs.create_database }}|g" \
             {} +
@@ -148,8 +152,12 @@ jobs:
       - name: Print Summary
         run: |
           REPO_URL="https://github.com{{ github.repository_owner }}/${{ inputs.service_name }}"
+          ROUTE="${{ inputs.route_paths }}"
+          if [ -z "$ROUTE" ]; then
+            ROUTE="/api/${{ inputs.service_name }}*"
+          fi
           echo "### Microservice Created & Deploying!" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Repository:** [${{ inputs.service_name }}](${REPO_URL})" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **ALB Route:** \`${{ inputs.route_paths }}\` (Priority \`${{ inputs.listener_priority }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **ALB Route:** \`${ROUTE}\` (Priority \`${{ inputs.listener_priority }}\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Database Enabled:** \`${{ inputs.create_database }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Status:** Initial push to \`main\` has already triggered \`ci-cd.yml\` to provision AWS infrastructure and deploy to \`dev\`!" >> "$GITHUB_STEP_SUMMARY"
