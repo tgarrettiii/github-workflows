@@ -1,0 +1,41 @@
+name: Destroy Service Infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment to destroy (dev, qa, or prod)'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+      confirm:
+        description: 'Type DESTROY to confirm tearing down all AWS resources for this service'
+        required: true
+        type: string
+
+jobs:
+  validate-confirmation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Confirmation Input
+        run: |
+          if [ "${{ inputs.confirm }}" != "DESTROY" ]; then
+            echo "Error: You must type DESTROY exactly to confirm infrastructure teardown."
+            exit 1
+          fi
+
+  destroy:
+    needs: validate-confirmation
+    uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
+    with:
+      aws_region: 'us-west-2'
+      environment: ${{ inputs.environment }}
+      working_directory: 'terraform'
+      destroy: true
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

@@ -35,10 +35,18 @@ jobs:
   create-repo:
     runs-on: ubuntu-latest
     steps:
-      - name: Validate Service Name
+      - name: Validate Service Name & Required Secrets
+        env:
+          GH_TOKEN: ${{ secrets.REPO_CREATE_TOKEN }}
+          AWS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         run: |
           if [[ ! "${{ inputs.service_name }}" =~ ^[a-z][a-z0-9-]{1,28}$ ]]; then
             echo "Error: service_name must start with a letter, use lowercase letters/numbers/hyphens, and be <= 29 chars."
+            exit 1
+          fi
+          if [ -z "$GH_TOKEN" ] || [ -z "$AWS_KEY" ] || [ -z "$AWS_SECRET" ]; then
+            echo "Error: Missing REPO_CREATE_TOKEN, AWS_ACCESS_KEY_ID, or AWS_SECRET_ACCESS_KEY in Repository Secrets!"
             exit 1
           fi
 
@@ -73,10 +81,12 @@ jobs:
           fi
 
           # 3. Move ci-cd.yml out of terraform/ into .github/workflows/ci-cd.yml
-          if [ -f "/tmp/new-service/terraform/ci-cd.yml" ]; then
-            mkdir -p /tmp/new-service/.github/workflows
-            mv /tmp/new-service/terraform/ci-cd.yml /tmp/new-service/.github/workflows/ci-cd.yml
-          fi
+          mkdir -p /tmp/new-service/.github/workflows
+          for wf in ci-cd.yml terraform-destroy.yml; do
+            if [ -f "/tmp/new-service/terraform/${wf}" ]; then
+              mv "/tmp/new-service/terraform/${wf}" "/tmp/new-service/.github/workflows/${wf}"
+            fi
+          done
 
           cd /tmp/new-service
 
@@ -97,6 +107,12 @@ jobs:
             new_base=$(echo "$base" | sed -e "s|__SERVICE_NAME__|${SERVICE}|g" -e "s|__PKG_NAME__|${CLEAN_NAME}|g")
             mv "$path" "$dir/$new_base"
           done
+
+          # 6. Ensure Maven Wrapper exists and is executable
+          if [ ! -f "./mvnw" ]; then
+            mvn -N wrapper:wrapper
+          fi
+          chmod +x ./mvnw
 
       - name: Create New GitHub Repository & Push Initial Commit
         working-directory: /tmp/new-service
