@@ -1,0 +1,50 @@
+name: Application CI/CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - qa
+          - prod
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  terraform:
+    uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
+    with:
+      aws_region: 'us-west-2'
+      environment: ${{ inputs.environment || 'dev' }}
+      working_directory: 'terraform'
+      plan_only: ${{ github.event_name == 'pull_request' }}
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+  ecs-ci-cd:
+    needs: terraform
+    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
+    with:
+      java_version: '21'
+      aws_region: 'us-west-2'
+      ecr_repository: "${{ inputs.environment || 'dev' }}_${{ github.event.repository.name }}"
+      ecs_cluster: "${{ inputs.environment || 'dev' }}-cluster"
+      ecs_service: "${{ inputs.environment || 'dev' }}-${{ github.event.repository.name }}-service"
+      dockerfile_path: 'src/main/docker/Dockerfile.jvm'
+      run_tests: true
+      deploy: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

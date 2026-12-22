@@ -64,9 +64,7 @@ jobs:
 
           # 2. Copy Terraform files from workflows-repo/terraform-modules/generic-repo
           rm -rf /tmp/new-service/terraform
-          if [ -d "workflows-repo/terraform-modules/generic-repo/terraform" ]; then
-            cp -r workflows-repo/terraform-modules/generic-repo/terraform /tmp/new-service/terraform
-          elif [ -d "workflows-repo/terraform-modules/generic-repo" ]; then
+          if [ -d "workflows-repo/terraform-modules/generic-repo" ]; then
             cp -r workflows-repo/terraform-modules/generic-repo /tmp/new-service/terraform
           else
             echo "Error: Could not find terraform-modules/generic-repo in github-workflows!"
@@ -74,9 +72,15 @@ jobs:
             exit 1
           fi
 
+          # 3. Move ci-cd.yml out of terraform/ into .github/workflows/ci-cd.yml
+          if [ -f "/tmp/new-service/terraform/ci-cd.yml" ]; then
+            mkdir -p /tmp/new-service/.github/workflows
+            mv /tmp/new-service/terraform/ci-cd.yml /tmp/new-service/.github/workflows/ci-cd.yml
+          fi
+
           cd /tmp/new-service
 
-          # 3. Replace placeholder tokens inside all files (both Java and Terraform)
+          # 4. Replace placeholder tokens inside all files (both Java and Terraform)
           find . -type f -exec sed -i \
             -e "s|__SERVICE_NAME__|${SERVICE}|g" \
             -e "s|__PKG_NAME__|${CLEAN_NAME}|g" \
@@ -86,7 +90,7 @@ jobs:
             -e "s|__CREATE_DB__|${{ inputs.create_database }}|g" \
             {} +
 
-          # 4. Rename any directories or files containing __SERVICE_NAME__ or __PKG_NAME__
+          # 5. Rename any directories or files containing __SERVICE_NAME__ or __PKG_NAME__
           find . -depth \( -name "*__SERVICE_NAME__*" -o -name "*__PKG_NAME__*" \) | while read -r path; do
             dir=$(dirname "$path")
             base=$(basename "$path")
