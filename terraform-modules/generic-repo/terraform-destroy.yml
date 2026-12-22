@@ -22,8 +22,13 @@ permissions:
   pull-requests: write
 
 jobs:
-  validate-confirmation:
+  validate-and-fast-drain:
+    name: Validate & Force-Stop Service
     runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: 'us-west-2'
     steps:
       - name: Verify Confirmation Input
         run: |
@@ -32,8 +37,32 @@ jobs:
             exit 1
           fi
 
+      - name: Fast-Drain Target Group & Force-Delete ECS Service
+        run: |
+          ENV="${{ inputs.environment }}"
+          SVC="${{ github.event.repository.name }}"
+          REGION="us-west-2"
+          PREFIX="${ENV}-${SVC}"
+
+          # 1. Lower ALB Target Group deregistration delay from 300s -> 5s so Terraform doesn't wait 5 minutes
+          TG_NAME=$(echo "${PREFIX}-tg" | cut -c1-32)
+          TG_ARN=$(aws elbv2 describe-target-groups --names "$TG_NAME" --region "$REGION" --query "TargetGroups[0].TargetGroupArn" --output text 2>/dev/null || true)
+          if [ -n "$TG_ARN" ] && [ "$TG_ARN" != "None" ]; then
+            aws elbv2 modify-target-group-attributes \
+              --target-group-arn "$TG_ARN" \
+              --attributes Key=deregistration_delay.timeout_seconds,Value=5 \
+              --region "$REGION" || true
+          fi
+
+          # 2. Force-delete the ECS service immediately so tasks stop without graceful wait
+          aws ecs delete-service \
+            --cluster "${ENV}-cluster" \
+            --service "${PREFIX}-service" \
+            --force \
+            --region "$REGION" >/dev/null 2>&1 || true
+
   destroy:
-    needs: validate-confirmation
+    needs: validate-and-fast-drain
     uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
     with:
       aws_region: 'us-west-2'
