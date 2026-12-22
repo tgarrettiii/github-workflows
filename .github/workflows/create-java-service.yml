@@ -42,16 +42,20 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout Workflows & Templates Repo
+      - name: Checkout Engineering Templates Repo
         uses: actions/checkout@v4
+        with:
+          repository: tgarrettiii/engineering-templates
+          ref: main
+          path: /tmp/templates
 
-      - name: Prepare New Service Directory from Blueprint
+      - name: Personalize Blueprint Files & Folders
         run: |
           SERVICE="${{ inputs.service_name }}"
           CLEAN_NAME=$(echo "$SERVICE" | tr -cd '[:alnum:]')
 
-          # 1. Copy blueprint into a clean workspace outside this repo
-          cp -r templates/java-ecs /tmp/new-service
+          # 1. Copy the java-ecs subfolder into a clean new-service workspace
+          cp -r /tmp/templates/java-ecs /tmp/new-service
           cd /tmp/new-service
 
           # 2. Replace placeholder tokens inside all files
