@@ -42,7 +42,12 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout Engineering Templates Repo
+      - name: Checkout Workflows Repo (for terraform-modules/generic-repo)
+        uses: actions/checkout@v4
+        with:
+          path: workflows-repo
+
+      - name: Checkout Engineering Templates Repo (for java-ecs)
         uses: actions/checkout@v4
         with:
           repository: tgarrettiii/engineering-templates
@@ -54,11 +59,24 @@ jobs:
           SERVICE="${{ inputs.service_name }}"
           CLEAN_NAME=$(echo "$SERVICE" | tr -cd '[:alnum:]')
 
-          # 1. Copy the java-ecs subfolder into a clean new-service workspace
+          # 1. Copy the Java blueprint into a clean workspace
           cp -r templates/java-ecs /tmp/new-service
+
+          # 2. Copy Terraform files from workflows-repo/terraform-modules/generic-repo
+          rm -rf /tmp/new-service/terraform
+          if [ -d "workflows-repo/terraform-modules/generic-repo/terraform" ]; then
+            cp -r workflows-repo/terraform-modules/generic-repo/terraform /tmp/new-service/terraform
+          elif [ -d "workflows-repo/terraform-modules/generic-repo" ]; then
+            cp -r workflows-repo/terraform-modules/generic-repo /tmp/new-service/terraform
+          else
+            echo "Error: Could not find terraform-modules/generic-repo in github-workflows!"
+            ls -la workflows-repo/terraform-modules || true
+            exit 1
+          fi
+
           cd /tmp/new-service
 
-          # 2. Replace placeholder tokens inside all files
+          # 3. Replace placeholder tokens inside all files (both Java and Terraform)
           find . -type f -exec sed -i \
             -e "s|__SERVICE_NAME__|${SERVICE}|g" \
             -e "s|__PKG_NAME__|${CLEAN_NAME}|g" \
@@ -68,7 +86,7 @@ jobs:
             -e "s|__CREATE_DB__|${{ inputs.create_database }}|g" \
             {} +
 
-          # 3. Rename any directories or files containing __SERVICE_NAME__ or __PKG_NAME__
+          # 4. Rename any directories or files containing __SERVICE_NAME__ or __PKG_NAME__
           find . -depth \( -name "*__SERVICE_NAME__*" -o -name "*__PKG_NAME__*" \) | while read -r path; do
             dir=$(dirname "$path")
             base=$(basename "$path")

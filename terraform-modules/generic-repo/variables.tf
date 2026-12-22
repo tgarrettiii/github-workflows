@@ -12,6 +12,7 @@ variable "environment" {
 variable "service_name" {
   description = "Unique microservice name (passed automatically from GitHub repo name)"
   type        = string
+  default     = "__SERVICE_NAME__"
 }
 
 variable "aws_region" {
@@ -35,25 +36,25 @@ variable "health_check_path" {
 variable "route_paths" {
   description = "URL path patterns routed from the shared ALB to this service"
   type        = list(string)
-  default     = ["/*"]
+  default     = ["__ROUTE_PATHS__"]
 }
 
 variable "listener_priority" {
   description = "Unique ALB listener rule priority (1-50000; must be unique per service)"
   type        = number
-  default     = 100
+  default     = __PRIORITY__
 }
 
 variable "create_database" {
   description = "Set to false if this microservice does not need its own RDS instance"
   type        = bool
-  default     = true
+  default     = __CREATE_DB__
 }
 
 variable "db_name" {
   description = "Initial PostgreSQL database name (alphanumeric only, no hyphens)"
   type        = string
-  default     = "appdb"
+  default     = "__DB_NAME__"
 }
 
 locals {
