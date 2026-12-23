@@ -11,23 +11,44 @@ permissions:
   pull-requests: write
 
 jobs:
+  build-and-test:
+    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
+    with:
+      package_app: ${{ github.event_name == 'push' }}
+
   terraform-dev:
+    needs: build-and-test
     uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
     with:
       environment: 'dev'
       plan_only: ${{ github.event_name == 'pull_request' }}
     secrets: inherit
 
-  build-and-push:
+  push-image:
     needs: terraform-dev
-    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
-    with:
-      ecr_repository: "dev_${{ github.event.repository.name }}"
-      push_image: ${{ github.event_name == 'push' }}
-    secrets: inherit
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: quarkus-app
+          path: target/quarkus-app/
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: 'us-west-2'
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - run: |
+          IMG="${{ steps.ecr.outputs.registry }}/dev_${{ github.event.repository.name }}"
+          docker build -f src/main/docker/Dockerfile.jvm -t "$IMG:${{ github.sha }}" -t "$IMG:latest" .
+          docker push "$IMG:${{ github.sha }}"
+          docker push "$IMG:latest"
 
   deploy-dev:
-    needs: build-and-push
+    needs: push-image
     if: github.event_name == 'push'
     uses: ./.github/workflows/cd.yml
     with:

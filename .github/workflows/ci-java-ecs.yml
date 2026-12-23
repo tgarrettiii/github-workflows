@@ -6,23 +6,9 @@ on:
       java_version:
         default: '21'
         type: string
-      aws_region:
-        default: 'us-west-2'
-        type: string
-      ecr_repository:
-        required: true
-        type: string
-      dockerfile_path:
-        default: 'src/main/docker/Dockerfile.jvm'
-        type: string
-      push_image:
+      package_app:
         default: false
         type: boolean
-    secrets:
-      AWS_ACCESS_KEY_ID:
-        required: true
-      AWS_SECRET_ACCESS_KEY:
-        required: true
 
 jobs:
   build:
@@ -35,20 +21,11 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
       - run: ./mvnw test -B
-      - if: inputs.push_image
+      - if: inputs.package_app
         run: ./mvnw package -DskipTests -B
-      - if: inputs.push_image
-        uses: aws-actions/configure-aws-credentials@v4
+      - if: inputs.package_app
+        uses: actions/upload-artifact@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ inputs.aws_region }}
-      - if: inputs.push_image
-        id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-      - if: inputs.push_image
-        run: |
-          IMG="${{ steps.ecr.outputs.registry }}/${{ inputs.ecr_repository }}"
-          docker build -f ${{ inputs.dockerfile_path }} -t "$IMG:${{ github.sha }}" -t "$IMG:latest" .
-          docker push "$IMG:${{ github.sha }}"
-          docker push "$IMG:latest"
+          name: quarkus-app
+          path: target/quarkus-app/
+          retention-days: 1
