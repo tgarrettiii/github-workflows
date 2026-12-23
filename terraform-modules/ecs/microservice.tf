@@ -103,8 +103,7 @@ resource "aws_ecs_task_definition" "service" {
   requires_compatibilities = ["FARGATE"]
   cpu                      = var.environment == "prod" ? "512" : "256"
   memory                   = var.environment == "prod" ? "1024" : "512"
-  execution_role_arn       = data.terraform_remote_state.platform.outputs.task_execution_role_arn
-  task_role_arn            = data.terraform_remote_state.platform.outputs.task_role_arn
+  execution_role_arn       = data.terraform_remote_state.platform.outputs.ecs_execution_role_arn
 
   container_definitions = jsonencode([
     {
@@ -169,7 +168,7 @@ resource "aws_ecs_service" "service" {
 resource "aws_appautoscaling_target" "ecs_target" {
   max_capacity       = var.environment == "prod" ? 6 : 2
   min_capacity       = var.environment == "prod" ? 2 : 1
-  resource_id        = "service/${data.terraform_remote_state.platform.outputs.ecs_cluster_name}/${aws_ecs_service.service.name}"
+  resource_id        = "service/${var.environment}-cluster/${aws_ecs_service.service.name}"
   scalable_dimension = "ecs:service:DesiredCount"
   service_namespace  = "ecs"
 }
