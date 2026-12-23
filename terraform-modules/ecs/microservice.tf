@@ -89,11 +89,11 @@ locals {
   ]
 
   db_env_vars = var.create_database ? [
-    { name = "DB_HOST", value = aws_db_instance.postgres[0].address },
-    { name = "DB_PORT", value = tostring(aws_db_instance.postgres[0].port) },
-    { name = "DB_NAME", value = aws_db_instance.postgres[0].db_name },
-    { name = "DB_USER", value = aws_db_instance.postgres[0].username },
-    { name = "DB_PASSWORD", value = random_password.db_password[0].result }
+    { name = "DB_HOST", value = aws_db_instance.main[0].address },
+    { name = "DB_PORT", value = tostring(aws_db_instance.main[0].port) },
+    { name = "DB_NAME", value = aws_db_instance.main[0].db_name },
+    { name = "DB_USER", value = aws_db_instance.main[0].username },
+    { name = "DB_SECRET_ARN", value = aws_db_instance.main[0].master_user_secret[0].secret_arn }
   ] : []
 }
 
