@@ -1,4 +1,4 @@
-name: CI (Test, Plan & Dev Deploy)
+name: CI
 
 on:
   pull_request:
@@ -11,34 +11,26 @@ permissions:
   pull-requests: write
 
 jobs:
-  test:
-    name: Maven Unit Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-          cache: 'maven'
-      - run: ./mvnw test -B
-
-  pr-terraform-plan:
-    name: Terraform Plan (PR)
-    if: github.event_name == 'pull_request'
+  terraform-dev:
     uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
     with:
-      aws_region: 'us-west-2'
       environment: 'dev'
-      working_directory: 'terraform'
-      plan_only: true
+      plan_only: ${{ github.event_name == 'pull_request' }}
+    secrets: inherit
+
+  build-and-push:
+    needs: terraform-dev
+    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
+    with:
+      ecr_repository: "dev_${{ github.event.repository.name }}"
+      push_image: ${{ github.event_name == 'push' }}
     secrets: inherit
 
   deploy-dev:
-    name: Deploy to Dev
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-and-push
+    if: github.event_name == 'push'
     uses: ./.github/workflows/cd.yml
     with:
       environment: 'dev'
+      image_tag: ${{ github.sha }}
     secrets: inherit

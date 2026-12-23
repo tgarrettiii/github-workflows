@@ -1,43 +1,21 @@
-name: Reusable Java ECS CI/CD
+name: CI Java ECS Build
 
 on:
   workflow_call:
     inputs:
       java_version:
-        description: 'Java version for Maven build'
-        required: false
         default: '21'
         type: string
       aws_region:
-        description: 'AWS region'
-        required: false
         default: 'us-west-2'
         type: string
       ecr_repository:
-        description: 'Target ECR repository name'
-        required: true
-        type: string
-      ecs_cluster:
-        description: 'Target ECS cluster name'
-        required: true
-        type: string
-      ecs_service:
-        description: 'Target ECS service name'
         required: true
         type: string
       dockerfile_path:
-        description: 'Path to Dockerfile'
-        required: false
         default: 'src/main/docker/Dockerfile.jvm'
         type: string
-      run_tests:
-        description: 'Run Maven JUnit tests'
-        required: false
-        default: true
-        type: boolean
-      deploy:
-        description: 'Build Docker image, push to ECR, and update ECS service'
-        required: false
+      push_image:
         default: false
         type: boolean
     secrets:
@@ -47,131 +25,30 @@ on:
         required: true
 
 jobs:
-  build-and-deploy:
-    name: Build, Test & Deploy (${{ inputs.ecs_service }})
+  build:
     runs-on: ubuntu-latest
-    env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: ${{ inputs.aws_region }}
-
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK ${{ inputs.java_version }}
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           java-version: ${{ inputs.java_version }}
           distribution: 'temurin'
           cache: 'maven'
-
-      - name: Run Unit Tests
-        if: ${{ inputs.run_tests }}
-        run: ./mvnw test -B
-
-      - name: Build Quarkus Application Package
-        if: ${{ inputs.deploy }}
+      - run: ./mvnw test -B
+      - if: inputs.push_image
         run: ./mvnw package -DskipTests -B
-
-      - name: Configure AWS Credentials
-        if: ${{ inputs.deploy }}
+      - if: inputs.push_image
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ inputs.aws_region }}
-
-      - name: Login to Amazon ECR
-        if: ${{ inputs.deploy }}
-        id: login-ecr
+      - if: inputs.push_image
+        id: ecr
         uses: aws-actions/amazon-ecr-login@v2
-
-      - name: Build, Tag & Push Docker Image to ECR
-        if: ${{ inputs.deploy }}
-        env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: ${{ inputs.ecr_repository }}
-          IMAGE_TAG: ${{ github.sha }}
+      - if: inputs.push_image
         run: |
-          docker build -f ${{ inputs.dockerfile_path }} \
-            -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
-            -t "$ECR_REGISTRY/$ECR_REPOSITORY:latest" .
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
-
-      - name: Trigger Rolling ECS Fargate Deployment
-        if: ${{ inputs.deploy }}
-        run: |
-          aws ecs update-service \
-            --cluster "${{ inputs.ecs_cluster }}" \
-            --service "${{ inputs.ecs_service }}" \
-            --force-new-deployment \
-            --region "${{ inputs.aws_region }}"
-
-          aws ecs wait services-stable \
-            --cluster "${{ inputs.ecs_cluster }}" \
-            --services "${{ inputs.ecs_service }}" \
-            --region "${{ inputs.aws_region }}"
-
-      - name: Print Live Service Endpoints to Workflow Summary
-        if: ${{ inputs.deploy }}
-        run: |
-          ENV="${{ inputs.ecs_cluster }}"
-          ENV="${ENV%-cluster}"
-          SVC="${{ github.event.repository.name }}"
-          REGION="${{ inputs.aws_region }}"
-
-          ALB_DNS=$(aws elbv2 describe-load-balancers \
-            --names "${ENV}-alb" \
-            --region "$REGION" \
-            --query "LoadBalancers[0].DNSName" \
-            --output text 2>/dev/null || echo "not-found")
-
-          TG_NAME=$(echo "${ENV}-${SVC}-tg" | cut -c1-32)
-          TG_ARN=$(aws elbv2 describe-target-groups \
-            --names "$TG_NAME" \
-            --region "$REGION" \
-            --query "TargetGroups[0].TargetGroupArn" \
-            --output text 2>/dev/null || true)
-
-          ROUTE_PATH="/api/${SVC}"
-          if [ -n "$TG_ARN" ] && [ "$TG_ARN" != "None" ]; then
-            ALB_ARN=$(aws elbv2 describe-load-balancers \
-              --names "${ENV}-alb" \
-              --region "$REGION" \
-              --query "LoadBalancers[0].LoadBalancerArn" \
-              --output text 2>/dev/null || true)
-
-            if [ -n "$ALB_ARN" ] && [ "$ALB_ARN" != "None" ]; then
-              LISTENER_ARN=$(aws elbv2 describe-listeners \
-                --load-balancer-arn "$ALB_ARN" \
-                --region "$REGION" \
-                --query "Listeners[0].ListenerArn" \
-                --output text 2>/dev/null || true)
-
-              if [ -n "$LISTENER_ARN" ] && [ "$LISTENER_ARN" != "None" ]; then
-                RULE_PATH=$(aws elbv2 describe-rules \
-                  --listener-arn "$LISTENER_ARN" \
-                  --region "$REGION" \
-                  --query "Rules[?Actions[?TargetGroupArn=='${TG_ARN}']].Conditions[0].Values[0]" \
-                  --output text 2>/dev/null || true)
-
-                if [ -n "$RULE_PATH" ] && [ "$RULE_PATH" != "None" ]; then
-                  ROUTE_PATH="${RULE_PATH%\*}"
-                fi
-              fi
-            fi
-          fi
-
-          BASE_URL="http://${ALB_DNS}"
-          SERVICE_URL="${BASE_URL}${ROUTE_PATH}"
-
-          echo "## Deployment Complete (\`${ENV}\`)" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Resource | URL / Value |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| :--- | :--- |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **ALB Base URL** | [${BASE_URL}](${BASE_URL}) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **Service Endpoint** | [${SERVICE_URL}](${SERVICE_URL}) |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **ECS Service** | \`${{ inputs.ecs_service }}\` |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| **ECR Image** | \`${{ inputs.ecr_repository }}:latest\` |" >> "$GITHUB_STEP_SUMMARY"
+          IMG="${{ steps.ecr.outputs.registry }}/${{ inputs.ecr_repository }}"
+          docker build -f ${{ inputs.dockerfile_path }} -t "$IMG:${{ github.sha }}" -t "$IMG:latest" .
+          docker push "$IMG:${{ github.sha }}"
+          docker push "$IMG:latest"

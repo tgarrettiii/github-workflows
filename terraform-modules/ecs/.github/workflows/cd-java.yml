@@ -1,23 +1,25 @@
-name: CD (Deploy ECS Environment)
+name: CD
 
 on:
   workflow_call:
     inputs:
       environment:
-        description: 'Target deployment environment (dev, qa, prod)'
         required: true
+        type: string
+      image_tag:
+        default: 'latest'
         type: string
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Target environment to deploy'
         required: true
-        default: 'dev'
+        default: 'qa'
         type: choice
-        options:
-          - dev
-          - qa
-          - prod
+        options: [ dev, qa, prod ]
+      image_tag:
+        description: 'Docker tag from dev ECR (default: latest)'
+        default: 'latest'
+        type: string
 
 permissions:
   contents: read
@@ -27,25 +29,17 @@ jobs:
   terraform:
     uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
     with:
-      aws_region: 'us-west-2'
       environment: ${{ inputs.environment }}
-      working_directory: 'terraform'
-    secrets:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+    secrets: inherit
 
-  ecs-deploy:
+  deploy:
     needs: terraform
-    uses: tgarrettiii/github-workflows/.github/workflows/ci-java-ecs.yml@main
+    uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-deploy.yml@main
     with:
-      java_version: '21'
-      aws_region: 'us-west-2'
-      ecr_repository: "${{ inputs.environment }}_${{ github.event.repository.name }}"
+      environment: ${{ inputs.environment }}
+      source_ecr_repository: "dev_${{ github.event.repository.name }}"
+      target_ecr_repository: "${{ inputs.environment }}_${{ github.event.repository.name }}"
       ecs_cluster: "${{ inputs.environment }}-cluster"
       ecs_service: "${{ inputs.environment }}-${{ github.event.repository.name }}-service"
-      dockerfile_path: 'src/main/docker/Dockerfile.jvm'
-      run_tests: false
-      deploy: true
-    secrets:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      image_tag: ${{ inputs.image_tag || 'latest' }}
+    secrets: inherit

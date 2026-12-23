@@ -1,0 +1,54 @@
+name: CD ECS Deploy
+
+on:
+  workflow_call:
+    inputs:
+      aws_region:
+        default: 'us-west-2'
+        type: string
+      environment:
+        required: true
+        type: string
+      source_ecr_repository:
+        required: true
+        type: string
+      target_ecr_repository:
+        required: true
+        type: string
+      ecs_cluster:
+        required: true
+        type: string
+      ecs_service:
+        required: true
+        type: string
+      image_tag:
+        default: 'latest'
+        type: string
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ inputs.aws_region }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - if: inputs.source_ecr_repository != inputs.target_ecr_repository
+        run: |
+          REG="${{ steps.ecr.outputs.registry }}"
+          docker pull "$REG/${{ inputs.source_ecr_repository }}:${{ inputs.image_tag }}"
+          docker tag "$REG/${{ inputs.source_ecr_repository }}:${{ inputs.image_tag }}" "$REG/${{ inputs.target_ecr_repository }}:latest"
+          docker push "$REG/${{ inputs.target_ecr_repository }}:latest"
+      - run: |
+          aws ecs update-service --cluster "${{ inputs.ecs_cluster }}" --service "${{ inputs.ecs_service }}" --force-new-deployment --region "${{ inputs.aws_region }}"
+          aws ecs wait services-stable --cluster "${{ inputs.ecs_cluster }}" --services "${{ inputs.ecs_service }}" --region "${{ inputs.aws_region }}"
+          ALB=$(aws elbv2 describe-load-balancers --names "${{ inputs.environment }}-alb" --region "${{ inputs.aws_region }}" --query "LoadBalancers[0].DNSName" --output text)
+          echo "Live Endpoint: http://${ALB}/api/${{ github.event.repository.name }}" >> "$GITHUB_STEP_SUMMARY"
