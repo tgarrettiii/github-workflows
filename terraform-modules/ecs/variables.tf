@@ -30,7 +30,7 @@ variable "container_port" {
 variable "health_check_path" {
   description = "HTTP endpoint path for ALB health checks"
   type        = string
-  default     = "/q/health"
+  default     = "/q/health/ready"
 }
 
 variable "route_paths" {

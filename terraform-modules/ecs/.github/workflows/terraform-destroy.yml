@@ -4,16 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'Target environment to destroy (dev, qa, or prod)'
+        description: 'Target environment to destroy (dev or qa)'
         required: true
         default: 'dev'
         type: choice
         options:
           - dev
           - qa
-          - prod
       confirm:
-        description: 'Type DESTROY to confirm tearing down all AWS resources for this service'
+        description: 'Type DESTROY <repo-name> to confirm tearing down all AWS resources'
         required: true
         type: string
 
@@ -32,8 +31,9 @@ jobs:
     steps:
       - name: Verify Confirmation Input
         run: |
-          if [ "${{ inputs.confirm }}" != "DESTROY" ]; then
-            echo "Error: You must type DESTROY exactly to confirm infrastructure teardown."
+          EXPECTED="DESTROY ${{ github.event.repository.name }}"
+          if [ "${{ inputs.confirm }}" != "$EXPECTED" ]; then
+            echo "Error: You must type '${EXPECTED}' exactly to confirm infrastructure teardown."
             exit 1
           fi
 
