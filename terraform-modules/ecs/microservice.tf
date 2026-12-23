@@ -1,4 +1,6 @@
-# 1. Per-Service ECR Repository
+# ------------------------------------------------------------------------------
+# 1. Amazon ECR Repository & Lifecycle Policy
+# ------------------------------------------------------------------------------
 resource "aws_ecr_repository" "service" {
   name                 = "${var.environment}_${var.service_name}"
   image_tag_mutability = "MUTABLE"
@@ -8,13 +10,7 @@ resource "aws_ecr_repository" "service" {
     scan_on_push = true
   }
 
-  encryption_configuration {
-    encryption_type = "AES256"
-  }
-
-  tags = merge(local.common_tags, {
-    Name = "${var.environment}_${var.service_name}"
-  })
+  tags = local.common_tags
 }
 
 resource "aws_ecr_lifecycle_policy" "service" {
@@ -24,11 +20,11 @@ resource "aws_ecr_lifecycle_policy" "service" {
     rules = [
       {
         rulePriority = 1
-        description  = "Keep only the last 5 images"
+        description  = "Keep last 10 images"
         selection = {
           tagStatus   = "any"
           countType   = "imageCountMoreThan"
-          countNumber = 5
+          countNumber = 10
         }
         action = {
           type = "expire"
@@ -38,13 +34,16 @@ resource "aws_ecr_lifecycle_policy" "service" {
   })
 }
 
-# 2. Target Group (AWS caps target group names at 32 characters)
+# ------------------------------------------------------------------------------
+# 2. ALB Target Group & Listener Rule
+# ------------------------------------------------------------------------------
 resource "aws_lb_target_group" "service" {
-  name        = substr("${local.name_prefix}-tg", 0, 32)
-  port        = var.container_port
-  protocol    = "HTTP"
-  vpc_id      = data.terraform_remote_state.platform.outputs.vpc_id
-  target_type = "ip"
+  name                 = substr("${local.name_prefix}-tg", 0, 32)
+  port                 = var.container_port
+  protocol             = "HTTP"
+  vpc_id               = data.terraform_remote_state.platform.outputs.vpc_id
+  target_type          = "ip"
+  deregistration_delay = 15
 
   health_check {
     enabled             = true
@@ -54,18 +53,15 @@ resource "aws_lb_target_group" "service" {
     healthy_threshold   = 2
     unhealthy_threshold = 3
     timeout             = 5
-    interval            = 30
-    matcher             = "200-399"
+    interval            = 15
+    matcher             = "200-299"
   }
 
-  tags = merge(local.common_tags, {
-    Name = "${local.name_prefix}-tg"
-  })
+  tags = local.common_tags
 }
 
-# 3. ALB Listener Rule
 resource "aws_lb_listener_rule" "service" {
-  listener_arn = data.terraform_remote_state.platform.outputs.alb_http_listener_arn
+  listener_arn = data.terraform_remote_state.platform.outputs.alb_listener_arn
   priority     = var.listener_priority
 
   action {
@@ -78,19 +74,26 @@ resource "aws_lb_listener_rule" "service" {
       values = var.route_paths
     }
   }
+
+  tags = local.common_tags
 }
 
-# 4. Fargate Task Definition
+# ------------------------------------------------------------------------------
+# 3. ECS Fargate Task Definition & Service
+# ------------------------------------------------------------------------------
 locals {
-  db_environment = var.create_database ? [
-    { name = "DB_HOST", value = aws_db_instance.main[0].address },
-    { name = "DB_PORT", value = "5432" },
-    { name = "DB_NAME", value = aws_db_instance.main[0].db_name }
-  ] : []
+  base_env_vars = [
+    { name = "ENVIRONMENT", value = var.environment },
+    { name = "SERVICE_NAME", value = var.service_name },
+    { name = "QUARKUS_HTTP_PORT", value = tostring(var.container_port) }
+  ]
 
-  db_secrets = var.create_database ? [
-    { name = "DB_USER", valueFrom = "${aws_db_instance.main[0].master_user_secret[0].secret_arn}:username::" },
-    { name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main[0].master_user_secret[0].secret_arn}:password::" }
+  db_env_vars = var.create_database ? [
+    { name = "DB_HOST", value = aws_db_instance.postgres[0].address },
+    { name = "DB_PORT", value = tostring(aws_db_instance.postgres[0].port) },
+    { name = "DB_NAME", value = aws_db_instance.postgres[0].db_name },
+    { name = "DB_USER", value = aws_db_instance.postgres[0].username },
+    { name = "DB_PASSWORD", value = random_password.db_password[0].result }
   ] : []
 }
 
@@ -98,28 +101,30 @@ resource "aws_ecs_task_definition" "service" {
   family                   = local.name_prefix
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = var.environment == "prod" ? "1024" : "512"
-  memory                   = var.environment == "prod" ? "2048" : "1024"
-  execution_role_arn       = data.terraform_remote_state.platform.outputs.ecs_execution_role_arn
+  cpu                      = var.environment == "prod" ? "512" : "256"
+  memory                   = var.environment == "prod" ? "1024" : "512"
+  execution_role_arn       = data.terraform_remote_state.platform.outputs.ecs_task_execution_role_arn
+  task_role_arn            = data.terraform_remote_state.platform.outputs.ecs_task_role_arn
 
   container_definitions = jsonencode([
     {
       name      = var.service_name
       image     = "${aws_ecr_repository.service.repository_url}:latest"
       essential = true
+
       portMappings = [
         {
           containerPort = var.container_port
-          hostPort      = var.container_port
           protocol      = "tcp"
         }
       ]
-      environment = local.db_environment
-      secrets     = local.db_secrets
+
+      environment = concat(local.base_env_vars, local.db_env_vars)
+
       logConfiguration = {
         logDriver = "awslogs"
         options = {
-          "awslogs-group"         = data.terraform_remote_state.platform.outputs.ecs_log_group_name
+          "awslogs-group"         = data.terraform_remote_state.platform.outputs.cloudwatch_log_group_name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = var.service_name
         }
@@ -130,14 +135,12 @@ resource "aws_ecs_task_definition" "service" {
   tags = local.common_tags
 }
 
-# 5. ECS Service
 resource "aws_ecs_service" "service" {
   name            = "${local.name_prefix}-service"
   cluster         = data.terraform_remote_state.platform.outputs.ecs_cluster_id
   task_definition = aws_ecs_task_definition.service.arn
   desired_count   = var.environment == "prod" ? 2 : 1
   launch_type     = "FARGATE"
-  propagate_tags  = "SERVICE"
 
   network_configuration {
     subnets          = data.terraform_remote_state.platform.outputs.private_app_subnet_ids
@@ -151,22 +154,28 @@ resource "aws_ecs_service" "service" {
     container_port   = var.container_port
   }
 
+  lifecycle {
+    ignore_changes = [task_definition, desired_count]
+  }
+
   depends_on = [aws_lb_listener_rule.service]
 
   tags = local.common_tags
 }
 
-# 6. ECS Fargate Auto Scaling (Scales 2 -> 6 tasks in prod; stays 1 -> 1 in dev/qa)
+# ------------------------------------------------------------------------------
+# 4. Application Auto Scaling (CPU & Memory)
+# ------------------------------------------------------------------------------
 resource "aws_appautoscaling_target" "ecs_target" {
-  max_capacity       = var.environment == "prod" ? 6 : 1
+  max_capacity       = var.environment == "prod" ? 6 : 2
   min_capacity       = var.environment == "prod" ? 2 : 1
-  resource_id        = "service/${data.terraform_remote_state.platform.outputs.ecs_cluster_id}/${aws_ecs_service.service.name}"
+  resource_id        = "service/${data.terraform_remote_state.platform.outputs.ecs_cluster_name}/${aws_ecs_service.service.name}"
   scalable_dimension = "ecs:service:DesiredCount"
   service_namespace  = "ecs"
 }
 
-resource "aws_appautoscaling_policy" "ecs_cpu_policy" {
-  name               = "${local.name_prefix}-cpu-autoscaling"
+resource "aws_appautoscaling_policy" "cpu" {
+  name               = "${local.name_prefix}-cpu-scaling"
   policy_type        = "TargetTrackingScaling"
   resource_id        = aws_appautoscaling_target.ecs_target.resource_id
   scalable_dimension = aws_appautoscaling_target.ecs_target.scalable_dimension
@@ -177,13 +186,13 @@ resource "aws_appautoscaling_policy" "ecs_cpu_policy" {
       predefined_metric_type = "ECSServiceAverageCPUUtilization"
     }
     target_value       = 70.0
-    scale_in_cooldown  = 300
+    scale_in_cooldown  = 60
     scale_out_cooldown = 60
   }
 }
 
-resource "aws_appautoscaling_policy" "ecs_memory_policy" {
-  name               = "${local.name_prefix}-memory-autoscaling"
+resource "aws_appautoscaling_policy" "memory" {
+  name               = "${local.name_prefix}-memory-scaling"
   policy_type        = "TargetTrackingScaling"
   resource_id        = aws_appautoscaling_target.ecs_target.resource_id
   scalable_dimension = aws_appautoscaling_target.ecs_target.scalable_dimension
@@ -193,16 +202,21 @@ resource "aws_appautoscaling_policy" "ecs_memory_policy" {
     predefined_metric_specification {
       predefined_metric_type = "ECSServiceAverageMemoryUtilization"
     }
-    target_value       = 80.0
-    scale_in_cooldown  = 300
+    target_value       = 75.0
+    scale_in_cooldown  = 60
     scale_out_cooldown = 60
   }
 }
 
+# ------------------------------------------------------------------------------
+# 5. Outputs
+# ------------------------------------------------------------------------------
 output "ecr_repository_url" {
-  value = aws_ecr_repository.service.repository_url
+  description = "ECR repository URL for this microservice"
+  value       = aws_ecr_repository.service.repository_url
 }
 
 output "ecs_service_name" {
-  value = aws_ecs_service.service.name
+  description = "ECS Fargate service name"
+  value       = aws_ecs_service.service.name
 }
