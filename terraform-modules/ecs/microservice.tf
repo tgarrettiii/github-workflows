@@ -61,7 +61,7 @@ resource "aws_lb_target_group" "service" {
 }
 
 resource "aws_lb_listener_rule" "service" {
-  listener_arn = data.terraform_remote_state.platform.outputs.alb_listener_arn
+  listener_arn = data.terraform_remote_state.platform.outputs.alb_http_listener_arn
   priority     = var.listener_priority
 
   action {
@@ -103,8 +103,8 @@ resource "aws_ecs_task_definition" "service" {
   requires_compatibilities = ["FARGATE"]
   cpu                      = var.environment == "prod" ? "512" : "256"
   memory                   = var.environment == "prod" ? "1024" : "512"
-  execution_role_arn       = data.terraform_remote_state.platform.outputs.ecs_task_execution_role_arn
-  task_role_arn            = data.terraform_remote_state.platform.outputs.ecs_task_role_arn
+  execution_role_arn       = data.terraform_remote_state.platform.outputs.task_execution_role_arn
+  task_role_arn            = data.terraform_remote_state.platform.outputs.task_role_arn
 
   container_definitions = jsonencode([
     {
@@ -124,7 +124,7 @@ resource "aws_ecs_task_definition" "service" {
       logConfiguration = {
         logDriver = "awslogs"
         options = {
-          "awslogs-group"         = data.terraform_remote_state.platform.outputs.cloudwatch_log_group_name
+          "awslogs-group"         = data.terraform_remote_state.platform.outputs.ecs_log_group_name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = var.service_name
         }
