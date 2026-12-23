@@ -9,6 +9,9 @@ on:
       image_tag:
         default: 'latest'
         type: string
+      skip_terraform:
+        default: false
+        type: boolean
   workflow_dispatch:
     inputs:
       environment:
@@ -27,6 +30,7 @@ permissions:
 
 jobs:
   terraform:
+    if: ${{ !(inputs.skip_terraform || false) }}
     uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-terraform.yml@main
     with:
       environment: ${{ inputs.environment }}
@@ -34,6 +38,7 @@ jobs:
 
   deploy:
     needs: terraform
+    if: ${{ !failure() && !cancelled() }}
     uses: tgarrettiii/github-workflows/.github/workflows/cd-ecs-deploy.yml@main
     with:
       environment: ${{ inputs.environment }}

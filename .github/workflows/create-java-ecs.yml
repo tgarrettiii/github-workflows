@@ -1,10 +1,10 @@
-name: Create New Java Microservice Repo
+name: Create New Java ECS Repo
 
 on:
   workflow_dispatch:
     inputs:
       service_name:
-        description: 'New microservice repo name (lowercase, hyphens allowed, e.g. orders-service)'
+        description: 'New ECS repo name (lowercase, hyphens allowed, e.g. orders-service)'
         required: true
         type: string
       route_paths:
@@ -137,11 +137,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@https://github.com"
           git add .
-          git commit -m "chore: scaffold ${SERVICE} microservice"
+          git commit -m "chore: scaffold ${SERVICE} ECS"
 
           gh repo create "${OWNER}/${SERVICE}" \
             --${{ inputs.visibility }} \
-            --description "Quarkus microservice (${SERVICE}) on AWS ECS Fargate" \
+            --description "Quarkus ECS (${SERVICE}) on AWS ECS Fargate" \
             --source=. \
             --remote=origin \
             --push
@@ -163,7 +163,7 @@ jobs:
           if [ -z "$ROUTE" ]; then
             ROUTE="/api/${{ inputs.service_name }}*"
           fi
-          echo "### Microservice Created & Deploying!" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ECS Created & Deploying!" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Repository:** [${{ inputs.service_name }}](${REPO_URL})" >> "$GITHUB_STEP_SUMMARY"
           echo "- **ALB Route:** \`${ROUTE}\` (Priority \`${{ inputs.listener_priority }}\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Database Enabled:** \`${{ inputs.create_database }}\`" >> "$GITHUB_STEP_SUMMARY"

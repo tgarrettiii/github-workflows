@@ -33,4 +33,5 @@ jobs:
     with:
       environment: 'dev'
       image_tag: ${{ github.sha }}
+      skip_terraform: true
     secrets: inherit
